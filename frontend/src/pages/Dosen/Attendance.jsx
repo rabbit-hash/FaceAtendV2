@@ -42,12 +42,6 @@ const TRIGGER_OPTIONS = [
   { value: 'manual', label: 'Manual', icon: Camera, hint: 'Klik tombol Capture Manual' },
 ];
 
-const MODEL_OPTIONS = [
-  { value: 'buffalo_s', label: 'Buffalo_S (Baseline)' },
-  { value: 'edgeface_xs', label: 'EdgeFace-XS (1.77M)' },
-  { value: 'ghostfacenet_v2', label: 'GhostFaceNetV2' },
-];
-
 export default function DosenAttendance() {
   const webcamRef = useRef(null);
   const rafRef = useRef(null);
@@ -70,9 +64,8 @@ export default function DosenAttendance() {
   const [loading, setLoading] = useState(true);
   const [processing, setProcessing] = useState(false);
 
-  // V2 CV configuration state
+  // V2 CV configuration state (automatic all-3-model ensemble by default)
   const [triggerMode, setTriggerMode] = useState('high_five');
-  const [selectedModel, setSelectedModel] = useState('buffalo_s');
   const [lowLightMode, setLowLightMode] = useState('auto'); // auto | on | off
   const [livenessEnabled, setLivenessEnabled] = useState(true);
   const [lastCaptureResult, setLastCaptureResult] = useState(null);
@@ -90,7 +83,6 @@ export default function DosenAttendance() {
   const configRef = useRef({});
   configRef.current = {
     triggerMode,
-    selectedModel,
     lowLightMode,
     livenessEnabled,
     experimentMode,
@@ -191,13 +183,13 @@ export default function DosenAttendance() {
         }
 
         setLiveStatus(
-          `🔍 Memproses (${cfg.selectedModel}${cfg.livenessEnabled ? ' + Anti-Spoof' : ''})...`
+          `🔍 Memproses Ensemble 3 Model${cfg.livenessEnabled ? ' + Anti-Spoof' : ''}...`
         );
 
         const payload = {
           image: captured.dataUrl,
           session_id: sessionId,
-          model_name: cfg.selectedModel,
+          model_name: 'auto',
           liveness_enabled: cfg.livenessEnabled,
           low_light_mode: cfg.lowLightMode,
           trigger_type: overrideTriggerType || cfg.triggerMode,
@@ -631,82 +623,31 @@ export default function DosenAttendance() {
               </div>
             </div>
 
-            {/* V2 Pipeline Controls */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-[var(--border)]">
-              <div>
-                <label className="input-label flex items-center gap-1.5 text-xs">
-                  <Hand size={13} /> Trigger Capture
-                </label>
-                <select
-                  className="select-field text-xs py-2"
-                  value={triggerMode}
-                  onChange={(e) => setTriggerMode(e.target.value)}
-                >
-                  {TRIGGER_OPTIONS.map((t) => (
-                    <option key={t.value} value={t.value}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="input-label flex items-center gap-1.5 text-xs">
-                  <Cpu size={13} /> Model Face Recognition
-                </label>
-                <select
-                  className="select-field text-xs py-2"
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                >
-                  {MODEL_OPTIONS.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="input-label flex items-center gap-1.5 text-xs">
-                  <Sun size={13} /> Low-Light (Zero-DCE++)
-                </label>
-                <select
-                  className="select-field text-xs py-2"
-                  value={lowLightMode}
-                  onChange={(e) => setLowLightMode(e.target.value)}
-                >
-                  <option value="auto">Auto (aktif jika redup)</option>
-                  <option value="on">Selalu Aktif (On)</option>
-                  <option value="off">Nonaktif (Off)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="input-label flex items-center gap-1.5 text-xs">
-                  <ShieldCheck size={13} /> Passive Anti-Spoofing
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setLivenessEnabled((v) => !v)}
-                  className={clsx(
-                    'w-full py-2 px-3 rounded-xl text-xs font-bold border transition flex items-center justify-center gap-2',
-                    livenessEnabled
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
-                      : 'bg-[var(--surface2)] border-[var(--border)] text-[var(--text-3)]'
-                  )}
-                >
-                  {livenessEnabled ? (
-                    <>
-                      <ShieldCheck size={14} /> MobileNetV3 Aktif
-                    </>
-                  ) : (
-                    <>
-                      <ShieldAlert size={14} /> Anti-Spoof Nonaktif
-                    </>
-                  )}
-                </button>
-              </div>
+            {/* Automatic V2 Pipeline Status Strip (no manual model selection needed) */}
+            <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[var(--border)] text-[11px] font-semibold">
+              <span className="px-2.5 py-1 rounded-lg bg-[var(--surface2)] border border-[var(--border)] text-[var(--text-2)] flex items-center gap-1.5">
+                <TriggerIcon size={13} className="text-indigo-400" />
+                Trigger: <b className="text-[var(--text-1)]">{activeTriggerMeta.label}</b>
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-[var(--surface2)] border border-[var(--border)] text-[var(--text-2)] flex items-center gap-1.5">
+                <Cpu size={13} className="text-emerald-400" />
+                AI Otomatis: <b className="text-[var(--text-1)]">Ensemble 3 Model (Buffalo_S + EdgeFace-XS + GhostFaceNetV2)</b>
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-[var(--surface2)] border border-[var(--border)] text-[var(--text-2)] flex items-center gap-1.5">
+                <Sun size={13} className="text-amber-400" />
+                Zero-DCE++: <b className="text-[var(--text-1)] uppercase">{lowLightMode}</b>
+              </span>
+              <span
+                className={clsx(
+                  'px-2.5 py-1 rounded-lg border flex items-center gap-1.5',
+                  livenessEnabled
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                    : 'bg-[var(--surface2)] border-[var(--border)] text-[var(--text-3)]'
+                )}
+              >
+                {livenessEnabled ? <ShieldCheck size={13} /> : <ShieldAlert size={13} />}
+                Anti-Spoofing: <b>{livenessEnabled ? 'MobileNetV3 Aktif' : 'Nonaktif'}</b>
+              </span>
             </div>
 
             {/* Collapsible Experiment Telemetry Controls (E1, E2, E3) */}
@@ -740,7 +681,7 @@ export default function DosenAttendance() {
                     </button>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                   <div>
                     <label className="input-label text-[11px]">Jenis Eksperimen</label>
                     <select
@@ -748,38 +689,78 @@ export default function DosenAttendance() {
                       value={experimentType}
                       onChange={(e) => setExperimentType(e.target.value)}
                     >
-                      <option value="E1_trigger">E1 — Trigger Benchmark</option>
-                      <option value="E2_recognition">E2 — FR & Low-Light</option>
+                      <option value="E1_trigger">E1 — Trigger</option>
+                      <option value="E2_recognition">E2 — FR (3 Model) &amp; Low-Light</option>
                       <option value="E3_antispoof">E3 — Anti-Spoofing</option>
                     </select>
                   </div>
                   <div>
-                    <label className="input-label text-[11px]">Kondisi Pencahayaan</label>
+                    <label className="input-label text-[11px]">Trigger Uji (E1)</label>
                     <select
                       className="select-field text-xs py-1.5"
-                      value={lightingCondition}
-                      onChange={(e) => setLightingCondition(e.target.value)}
+                      value={triggerMode}
+                      onChange={(e) => setTriggerMode(e.target.value)}
                     >
-                      <option value="normal">Normal (&gt;200 lux)</option>
-                      <option value="dim">Dim (&lt;50 lux)</option>
+                      {TRIGGER_OPTIONS.map((t) => (
+                        <option key={t.value} value={t.value}>
+                          {t.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div>
-                    <label className="input-label text-[11px]">Nilai Lux Meter</label>
-                    <input
-                      type="number"
-                      className="input text-xs py-1.5 bg-[var(--bg)]"
-                      placeholder="Misal: 240 atau 35"
-                      value={luxValue}
-                      onChange={(e) => setLuxValue(e.target.value)}
-                    />
+                    <label className="input-label text-[11px]">Zero-DCE++ (RQ3)</label>
+                    <select
+                      className="select-field text-xs py-1.5"
+                      value={lowLightMode}
+                      onChange={(e) => setLowLightMode(e.target.value)}
+                    >
+                      <option value="auto">Auto</option>
+                      <option value="on">Selalu On</option>
+                      <option value="off">Off</option>
+                    </select>
                   </div>
                   <div>
-                    <label className="input-label text-[11px]">Ground Truth Label</label>
+                    <label className="input-label text-[11px]">Anti-Spoofing</label>
+                    <button
+                      type="button"
+                      onClick={() => setLivenessEnabled((v) => !v)}
+                      className={clsx(
+                        'w-full py-1.5 px-2.5 rounded-xl text-xs font-bold border transition',
+                        livenessEnabled
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                          : 'bg-[var(--bg)] border-[var(--border)] text-[var(--text-3)]'
+                      )}
+                    >
+                      {livenessEnabled ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                  </div>
+                  <div>
+                    <label className="input-label text-[11px]">Cahaya &amp; Lux</label>
+                    <div className="flex gap-1.5">
+                      <select
+                        className="select-field text-xs py-1.5 w-1/2"
+                        value={lightingCondition}
+                        onChange={(e) => setLightingCondition(e.target.value)}
+                      >
+                        <option value="normal">Normal</option>
+                        <option value="dim">Dim</option>
+                      </select>
+                      <input
+                        type="number"
+                        className="input text-xs py-1.5 bg-[var(--bg)] w-1/2"
+                        placeholder="Lux"
+                        value={luxValue}
+                        onChange={(e) => setLuxValue(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="input-label text-[11px]">Ground Truth</label>
                     <input
                       type="text"
                       className="input text-xs py-1.5 bg-[var(--bg)]"
-                      placeholder="bona_fide / print / replay / nama"
+                      placeholder="bona_fide/print/replay"
                       value={groundTruthLabel}
                       onChange={(e) => setGroundTruthLabel(e.target.value)}
                     />
@@ -833,7 +814,7 @@ export default function DosenAttendance() {
                             </span>
                           </div>
                           <div className="bg-black/65 backdrop-blur-md rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 border border-white/10">
-                            {selectedModel}
+                            Auto 3-Model
                           </div>
                           {livenessEnabled && (
                             <div className="bg-emerald-600/70 backdrop-blur-md rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-white border border-emerald-400/40 flex items-center gap-1">
@@ -921,10 +902,18 @@ export default function DosenAttendance() {
                       <span className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
                         FAS: <b>{lastCaptureResult.telemetry.liveness_ms} ms</b>
                       </span>
-                      <span className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
-                        FR ({lastCaptureResult.model_used}):{' '}
-                        <b>{lastCaptureResult.telemetry.recognition_ms} ms</b>
-                      </span>
+                      {lastCaptureResult.telemetry.per_model_ms ? (
+                        Object.entries(lastCaptureResult.telemetry.per_model_ms).map(([m, ms]) => (
+                          <span key={m} className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                            {m}: <b>{ms} ms</b>
+                          </span>
+                        ))
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                          FR ({lastCaptureResult.model_used}):{' '}
+                          <b>{lastCaptureResult.telemetry.recognition_ms} ms</b>
+                        </span>
+                      )}
                       <span className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
                         Luma: <b>{lastCaptureResult.telemetry.mean_luma}</b>
                       </span>

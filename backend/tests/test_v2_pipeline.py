@@ -67,7 +67,8 @@ class TestV2Endpoints:
         )
         assert r.status_code == 200
         data = r.json()
-        assert set(data["supported_models"]) == set(SUPPORTED_MODELS)
+        assert data["default_model"] == "auto"
+        assert set(data["ensemble_models"]) == set(SUPPORTED_MODELS)
         assert data["models"]["edgeface_xs"]["available"] is True
         assert data["models"]["ghostfacenet_v2"]["available"] is True
         assert data["models"]["anti_spoof_mn3"]["available"] is True
@@ -120,7 +121,8 @@ class TestV2Endpoints:
         test_db.refresh(session)
 
         mock_pipeline.return_value = {
-            "model_used": "edgeface_xs",
+            "model_used": "auto",
+            "models_evaluated": ["buffalo_s", "edgeface_xs", "ghostfacenet_v2"],
             "faces": [
                 {
                     "face_index": 0,
@@ -132,6 +134,12 @@ class TestV2Endpoints:
                     "student_id": enrolled_student.id,
                     "score": 0.78,
                     "recognized": True,
+                    "winning_model": "ensemble(3/3:edgeface_xs)",
+                    "per_model": {
+                        "buffalo_s": {"student_id": enrolled_student.id, "score": 0.76, "recognized": True, "latency_ms": 12.0},
+                        "edgeface_xs": {"student_id": enrolled_student.id, "score": 0.80, "recognized": True, "latency_ms": 8.0},
+                        "ghostfacenet_v2": {"student_id": enrolled_student.id, "score": 0.78, "recognized": True, "latency_ms": 10.0},
+                    },
                     "rejected_reason": None,
                 },
                 {
@@ -144,6 +152,12 @@ class TestV2Endpoints:
                     "student_id": s2.id,
                     "score": 0.74,
                     "recognized": True,
+                    "winning_model": "ensemble(3/3:buffalo_s)",
+                    "per_model": {
+                        "buffalo_s": {"student_id": s2.id, "score": 0.75, "recognized": True, "latency_ms": 11.0},
+                        "edgeface_xs": {"student_id": s2.id, "score": 0.73, "recognized": True, "latency_ms": 7.5},
+                        "ghostfacenet_v2": {"student_id": s2.id, "score": 0.74, "recognized": True, "latency_ms": 9.5},
+                    },
                     "rejected_reason": None,
                 },
                 {
@@ -156,6 +170,8 @@ class TestV2Endpoints:
                     "student_id": None,
                     "score": 0.0,
                     "recognized": False,
+                    "winning_model": None,
+                    "per_model": {},
                     "rejected_reason": "spoof_detected",
                 },
             ],
@@ -180,8 +196,9 @@ class TestV2Endpoints:
                 "enhance_ms": 18.5,
                 "detect_ms": 25.0,
                 "liveness_ms": 30.0,
-                "recognition_ms": 15.0,
-                "total_backend_ms": 90.0,
+                "recognition_ms": 58.0,
+                "per_model_ms": {"buffalo_s": 23.0, "edgeface_xs": 15.5, "ghostfacenet_v2": 19.5},
+                "total_backend_ms": 131.5,
             },
         }
 
@@ -190,7 +207,7 @@ class TestV2Endpoints:
             json={
                 "image": mock_face_image,
                 "session_id": session.id,
-                "model_name": "edgeface_xs",
+                "model_name": "auto",
                 "liveness_enabled": True,
                 "low_light_mode": "auto",
                 "trigger_type": "high_five",
@@ -204,8 +221,11 @@ class TestV2Endpoints:
         assert body["recognized"] is True
         assert body["spoof_detected"] is True
         assert len(body["recorded"]) == 2
-        assert body["model_used"] == "edgeface_xs"
+        assert body["model_used"] == "auto"
         assert test_db.query(Attendance).filter(Attendance.session_id == session.id).count() == 2
+        from app.models import ExperimentLog
+        # Auto mode logs 1 paired row per evaluated model (3 models)
+        assert test_db.query(ExperimentLog).count() == 3
 
     def test_experiments_logging_summary_and_csv_export(self, client, dosen_token):
         headers = {"Authorization": f"Bearer {dosen_token}"}

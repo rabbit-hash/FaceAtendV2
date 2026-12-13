@@ -122,14 +122,38 @@ def extract_all_model_embeddings(
 
 def get_models_status() -> dict:
     return {
-        "supported_models": list(SUPPORTED_MODELS),
-        "default_model": os.getenv("DEFAULT_FR_MODEL", "buffalo_s"),
+        "supported_models": ["auto", *SUPPORTED_MODELS],
+        "ensemble_models": list(SUPPORTED_MODELS),
+        "default_model": os.getenv("DEFAULT_FR_MODEL", "auto"),
         "default_threshold": float(os.getenv("FACE_MATCH_THRESHOLD", "0.35")),
         "default_margin": float(os.getenv("FACE_MATCH_MARGIN", "0.03")),
         "liveness_enabled": os.getenv("LIVENESS_ENABLED", "true").lower() == "true",
         "liveness_threshold": float(os.getenv("LIVENESS_THRESHOLD", "0.50")),
         "low_light_mode": os.getenv("LOW_LIGHT_MODE", "auto"),
         "models": get_weights_availability(),
+    }
+
+
+def _match_single_model_candidates(
+    emb: List[float],
+    candidates: List[Tuple[int, List[float]]],
+    thr: float,
+    margin: float,
+) -> dict:
+    if not candidates:
+        return {"student_id": None, "score": 0.0, "recognized": False, "gap": 0.0}
+    scored = [(sid, cosine_similarity(emb, ref_emb)) for sid, ref_emb in candidates]
+    scored.sort(key=lambda x: x[1], reverse=True)
+    best_sid, best_sc = scored[0]
+    second_sc = scored[1][1] if len(scored) > 1 else 0.0
+    gap = best_sc - second_sc
+    ok = best_sc >= thr and gap >= margin
+    return {
+        "student_id": best_sid if ok else None,
+        "best_candidate_id": best_sid,
+        "score": round(float(best_sc), 4),
+        "gap": round(float(gap), 4),
+        "recognized": ok,
     }
 
 
@@ -146,6 +170,9 @@ def process_frame_v2(
 ) -> dict:
     """
     Run the complete FaceAttend V2 pipeline on a frame (supports 1 to N faces in group capture).
+    When `model_name` is "auto" (or "all"), runs ALL 3 lightweight models
+    (buffalo_s, edgeface_xs, ghostfacenet_v2) automatically and combines them via
+    consensus + confidence ensemble while reporting per-model latency and scores.
     """
     t_total = time.perf_counter()
     img = decode_bgr_image(image_input)
@@ -156,9 +183,14 @@ def process_frame_v2(
             "telemetry": {"total_backend_ms": 0.0},
         }
 
-    model_key = (model_name or os.getenv("DEFAULT_FR_MODEL", "buffalo_s")).lower().strip()
-    if model_key not in SUPPORTED_MODELS:
-        model_key = "buffalo_s"
+    req_model = (model_name or os.getenv("DEFAULT_FR_MODEL", "auto")).lower().strip()
+    run_all = req_model in ("auto", "all", "ensemble")
+    active_models: Tuple[str, ...] = (
+        SUPPORTED_MODELS
+        if run_all
+        else (req_model if req_model in SUPPORTED_MODELS else ("buffalo_s",))
+    )
+    reported_model = "auto" if run_all else active_models[0]
 
     use_liveness = (
         liveness_enabled
@@ -185,19 +217,23 @@ def process_frame_v2(
     # 2. Multi-Face Detection & 112x112 Alignment
     detected_faces, detect_ms = detect_and_align_faces(proc_img, max_faces=max_faces)
 
-    # Build gallery candidates for the selected model
-    candidates: List[Tuple[int, List[float]]] = []
+    # Build gallery candidates per active model
+    candidates_by_model: Dict[str, List[Tuple[int, List[float]]]] = {m: [] for m in active_models}
     for s in students:
         embs = parse_student_embeddings(s)
-        if model_key in embs:
-            candidates.append((s.id, embs[model_key]))
+        for m in active_models:
+            if m in embs:
+                candidates_by_model[m].append((s.id, embs[m]))
+
+    models_with_candidates = [m for m in active_models if candidates_by_model[m]]
 
     total_liveness_ms = 0.0
-    total_rec_ms = 0.0
+    per_model_ms: Dict[str, float] = {m: 0.0 for m in active_models}
     face_results: List[dict] = []
-    live_embeddings: List[Tuple[int, List[float]]] = []  # (face_idx, embedding)
+    # Proposals for greedy 1-to-1 assignment: (sort_key, face_idx, student_id, final_score, winning_model)
+    all_proposals: List[Tuple[Tuple[int, float], int, int, float, str]] = []
 
-    # 3. Anti-Spoofing + Embedding Extraction per face
+    # 3. Anti-Spoofing + Automatic Multi-Model Embedding & Consensus Matching per face
     for idx, df in enumerate(detected_faces):
         if use_liveness:
             fas = predict_liveness(proc_img, df.bbox, threshold=liveness_threshold)
@@ -221,56 +257,88 @@ def process_frame_v2(
             "student_id": None,
             "score": 0.0,
             "recognized": False,
+            "winning_model": None,
+            "per_model": {},
             "rejected_reason": None if fas["is_live"] else "spoof_detected",
         }
         face_results.append(entry)
 
-        if fas["is_live"] and candidates:
-            emb, rec_ms = extract_embedding_for_model(
-                df.aligned_112,
-                model_name=model_key,
-                cached_buffalo_emb=df.buffalo_embedding if model_key == "buffalo_s" else None,
+        if not fas["is_live"] or not models_with_candidates:
+            continue
+
+        # Run every available model on this live aligned face
+        votes: Dict[int, List[Tuple[str, float]]] = {}
+        best_raw_score = 0.0
+        for m in models_with_candidates:
+            try:
+                emb, rec_ms = extract_embedding_for_model(
+                    df.aligned_112,
+                    model_name=m,
+                    cached_buffalo_emb=df.buffalo_embedding if m == "buffalo_s" else None,
+                )
+                per_model_ms[m] += rec_ms
+                match = _match_single_model_candidates(emb, candidates_by_model[m], thr, margin)
+                entry["per_model"][m] = {
+                    "student_id": match["student_id"],
+                    "score": match["score"],
+                    "recognized": match["recognized"],
+                    "latency_ms": rec_ms,
+                }
+                if match["score"] > best_raw_score:
+                    best_raw_score = match["score"]
+                if match["recognized"] and match["student_id"] is not None:
+                    votes.setdefault(match["student_id"], []).append((m, match["score"]))
+            except Exception as exc:
+                print(f"[Pipeline] Model '{m}' failed on face #{idx}: {exc}")
+
+        entry["score"] = round(best_raw_score, 4)
+
+        if votes:
+            # Ensemble consensus: prioritize highest vote count across models, then highest mean score
+            ranked = sorted(
+                votes.items(),
+                key=lambda kv: (len(kv[1]), sum(sc for _, sc in kv[1]) / len(kv[1])),
+                reverse=True,
             )
-            total_rec_ms += rec_ms
-            live_embeddings.append((idx, emb))
+            win_sid, win_list = ranked[0]
+            vote_count = len(win_list)
+            mean_score = sum(sc for _, sc in win_list) / vote_count
+            best_m = max(win_list, key=lambda x: x[1])[0]
+            win_label = (
+                f"ensemble({vote_count}/{len(models_with_candidates)}:{best_m})"
+                if run_all
+                else best_m
+            )
+            all_proposals.append(((vote_count, mean_score), idx, win_sid, mean_score, win_label))
 
-    # 4. Cosine similarity matching with greedy 1-to-1 assignment (avoids duplicate student match in group frame)
-    all_proposals: List[Tuple[float, float, int, int]] = []  # (best_sc, gap, face_idx, student_id)
-    for face_idx, emb in live_embeddings:
-        scored = [(sid, cosine_similarity(emb, ref_emb)) for sid, ref_emb in candidates]
-        scored.sort(key=lambda x: x[1], reverse=True)
-        best_sid, best_sc = scored[0]
-        second_sc = scored[1][1] if len(scored) > 1 else 0.0
-        face_results[face_idx]["score"] = round(float(best_sc), 4)
-        gap = best_sc - second_sc
-        if best_sc >= thr and gap >= margin:
-            all_proposals.append((best_sc, gap, face_idx, best_sid))
-
-    # Highest-confidence face claims its student first
+    # 4. Greedy 1-to-1 assignment across group faces
     all_proposals.sort(key=lambda x: x[0], reverse=True)
     claimed_students = set()
-    for best_sc, _gap, face_idx, best_sid in all_proposals:
-        if best_sid in claimed_students:
+    for _key, face_idx, win_sid, mean_score, win_label in all_proposals:
+        if win_sid in claimed_students:
             continue
-        claimed_students.add(best_sid)
-        face_results[face_idx]["student_id"] = best_sid
+        claimed_students.add(win_sid)
+        face_results[face_idx]["student_id"] = win_sid
         face_results[face_idx]["recognized"] = True
-        face_results[face_idx]["score"] = round(float(best_sc), 4)
+        face_results[face_idx]["score"] = round(float(mean_score), 4)
+        face_results[face_idx]["winning_model"] = win_label
 
+    total_rec_ms = sum(per_model_ms.values())
     total_ms = (time.perf_counter() - t_total) * 1000.0
     faces_live = sum(1 for f in face_results if f["is_live"])
     faces_spoof = sum(1 for f in face_results if not f["is_live"])
     faces_rec = sum(1 for f in face_results if f["recognized"])
 
     return {
-        "model_used": model_key,
+        "model_used": reported_model,
+        "models_evaluated": list(models_with_candidates),
         "faces": face_results,
         "summary": {
             "faces_detected": len(face_results),
             "faces_live": faces_live,
             "faces_spoof": faces_spoof,
             "faces_recognized": faces_rec,
-            "candidates_available": len(candidates),
+            "candidates_available": max((len(v) for v in candidates_by_model.values()), default=0),
         },
         "low_light": ll_info,
         "telemetry": {
@@ -280,6 +348,7 @@ def process_frame_v2(
             "detect_ms": detect_ms,
             "liveness_ms": round(total_liveness_ms, 2),
             "recognition_ms": round(total_rec_ms, 2),
+            "per_model_ms": {m: round(v, 2) for m, v in per_model_ms.items()},
             "total_backend_ms": round(total_ms, 2),
         },
     }

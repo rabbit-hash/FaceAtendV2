@@ -97,10 +97,11 @@ async def recognize_face(
         raise HTTPException(status_code=400, detail="image dan session_id wajib diisi")
 
     model_name = (data.get("model_name") or "").strip().lower() or None
-    if model_name and model_name not in SUPPORTED_MODELS:
+    allowed_model_opts = ("auto", "all", "ensemble", *SUPPORTED_MODELS)
+    if model_name and model_name not in allowed_model_opts:
         raise HTTPException(
             status_code=400,
-            detail=f"model_name tidak valid. Pilihan: {', '.join(SUPPORTED_MODELS)}",
+            detail=f"model_name tidak valid. Pilihan: {', '.join(allowed_model_opts)}",
         )
 
     liveness_enabled = data.get("liveness_enabled")
@@ -147,16 +148,23 @@ async def recognize_face(
         }
 
     target_model = model_name or get_models_status()["default_model"]
+    is_auto_all = target_model in ("auto", "all", "ensemble")
     students_with_emb = [
-        s for s in enrolled_students if target_model in parse_student_embeddings(s)
+        s
+        for s in enrolled_students
+        if (
+            bool(parse_student_embeddings(s))
+            if is_auto_all
+            else target_model in parse_student_embeddings(s)
+        )
     ]
     if not students_with_emb:
         return {
             "recognized": False,
             "reason": "no_face_model",
             "message": (
-                f"Belum ada data wajah ({target_model}) untuk mahasiswa di kelas ini. "
-                "Minta admin upload foto wajah atau jalankan re-index embedding."
+                "Belum ada data wajah untuk mahasiswa di kelas ini. "
+                "Minta admin upload foto wajah terlebih dahulu."
             ),
             "faces": [],
         }
@@ -271,7 +279,7 @@ async def recognize_face(
             session_id=session_id,
             check_in_time=now,
             status=attendance_status,
-            model_used=target_model,
+            model_used=f.get("winning_model") or target_model,
             confidence_score=float(f.get("score") or 0.0),
             liveness_score=float(f.get("liveness_score") or 1.0),
             low_light_enhanced=bool(low_light.get("enhanced", False)),
@@ -305,47 +313,71 @@ async def recognize_face(
         enriched_faces.append(item)
 
     # ── Optional Experiment Telemetry Logging (E2 / E3) ────
+    # In automatic all-model mode, log 1 paired row per evaluated model (Buffalo_S,
+    # EdgeFace-XS, GhostFaceNetV2) from the exact same capture for within-subject E2!
     if data.get("log_experiment") or data.get("experiment_type"):
         primary_face = enriched_faces[0] if enriched_faces else {}
-        exp_log = ExperimentLog(
-            experiment_type=data.get("experiment_type") or "E2_recognition",
-            session_id=session_id,
-            trigger_type=data.get("trigger_type") or "high_five",
-            lighting_condition=data.get("lighting_condition")
-            or ("dim" if low_light.get("is_dim") else "normal"),
-            lux_value=data.get("lux_value"),
-            model_name=target_model,
-            zero_dce_enabled=bool(low_light.get("enhanced", False)),
-            liveness_enabled=bool(
-                liveness_enabled
-                if liveness_enabled is not None
-                else get_models_status()["liveness_enabled"]
-            ),
-            trigger_response_ms=data.get("trigger_response_ms"),
-            enhance_ms=telemetry.get("enhance_ms"),
-            detect_ms=telemetry.get("detect_ms"),
-            liveness_ms=telemetry.get("liveness_ms"),
-            recognition_ms=telemetry.get("recognition_ms"),
-            total_backend_ms=telemetry.get("total_backend_ms"),
-            faces_detected=summary.get("faces_detected", 0),
-            faces_live=summary.get("faces_live", 0),
-            faces_spoof=summary.get("faces_spoof", 0),
-            faces_recognized=summary.get("faces_recognized", 0),
-            liveness_score=primary_face.get("liveness_score"),
-            is_live_pred=primary_face.get("is_live"),
-            recognition_score=primary_face.get("score"),
-            predicted_label=", ".join(
-                f["name"] for f in enriched_faces if f.get("name")
-            )
-            or None,
-            ground_truth_label=data.get("ground_truth_label"),
-            mean_luma=telemetry.get("mean_luma"),
-            sharpness_score=telemetry.get("sharpness_score"),
-            metadata_json=json.dumps(
-                {"faces": enriched_faces, "low_light": low_light}, ensure_ascii=False
-            ),
+        per_model_ms = telemetry.get("per_model_ms") or {}
+        evaluated_models = pipeline_out.get("models_evaluated") or [target_model]
+        models_to_log = evaluated_models if is_auto_all and evaluated_models else [target_model]
+        base_overhead_ms = (
+            float(telemetry.get("enhance_ms") or 0.0)
+            + float(telemetry.get("detect_ms") or 0.0)
+            + float(telemetry.get("liveness_ms") or 0.0)
         )
-        db.add(exp_log)
+
+        for m_key in models_to_log:
+            m_rec_ms = (
+                float(per_model_ms.get(m_key, 0.0))
+                if m_key in per_model_ms
+                else float(telemetry.get("recognition_ms") or 0.0)
+            )
+            m_total_ms = round(base_overhead_ms + m_rec_ms, 2) if is_auto_all else telemetry.get("total_backend_ms")
+            m_primary = (primary_face.get("per_model") or {}).get(m_key, {})
+            m_rec_names = []
+            for ef in enriched_faces:
+                pm = (ef.get("per_model") or {}).get(m_key)
+                if pm and pm.get("recognized") and pm.get("student_id") in student_by_id:
+                    m_rec_names.append(student_by_id[pm["student_id"]].name)
+            if not m_rec_names and not is_auto_all:
+                m_rec_names = [f["name"] for f in enriched_faces if f.get("name")]
+
+            exp_log = ExperimentLog(
+                experiment_type=data.get("experiment_type") or "E2_recognition",
+                session_id=session_id,
+                trigger_type=data.get("trigger_type") or "high_five",
+                lighting_condition=data.get("lighting_condition")
+                or ("dim" if low_light.get("is_dim") else "normal"),
+                lux_value=data.get("lux_value"),
+                model_name=m_key,
+                zero_dce_enabled=bool(low_light.get("enhanced", False)),
+                liveness_enabled=bool(
+                    liveness_enabled
+                    if liveness_enabled is not None
+                    else get_models_status()["liveness_enabled"]
+                ),
+                trigger_response_ms=data.get("trigger_response_ms"),
+                enhance_ms=telemetry.get("enhance_ms"),
+                detect_ms=telemetry.get("detect_ms"),
+                liveness_ms=telemetry.get("liveness_ms"),
+                recognition_ms=round(m_rec_ms, 2),
+                total_backend_ms=m_total_ms,
+                faces_detected=summary.get("faces_detected", 0),
+                faces_live=summary.get("faces_live", 0),
+                faces_spoof=summary.get("faces_spoof", 0),
+                faces_recognized=len(m_rec_names) if is_auto_all else summary.get("faces_recognized", 0),
+                liveness_score=primary_face.get("liveness_score"),
+                is_live_pred=primary_face.get("is_live"),
+                recognition_score=m_primary.get("score", primary_face.get("score")),
+                predicted_label=", ".join(m_rec_names) or None,
+                ground_truth_label=data.get("ground_truth_label"),
+                mean_luma=telemetry.get("mean_luma"),
+                sharpness_score=telemetry.get("sharpness_score"),
+                metadata_json=json.dumps(
+                    {"faces": enriched_faces, "low_light": low_light}, ensure_ascii=False
+                ),
+            )
+            db.add(exp_log)
         db.commit()
 
     # ── Build backward-compatible top-level summary fields ─
