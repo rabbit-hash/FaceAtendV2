@@ -7,7 +7,14 @@ from sqlalchemy.orm import Session, joinedload
 
 from ..auth import get_current_user, hash_password, require_admin, verify_password
 from ..database import get_db
-from ..face_recognition import extract_embedding_from_image, embedding_to_str
+from ..face_recognition import (
+    SUPPORTED_MODELS,
+    embedding_to_str,
+    embeddings_dict_to_str,
+    extract_all_model_embeddings,
+    extract_embedding_from_image,
+    parse_student_embeddings,
+)
 from ..models import Attendance, AttendanceSession, Course, Enrollment, Lecturer, Schedule, ScheduleOverride, Student, User
 
 router = APIRouter()
@@ -121,7 +128,8 @@ def get_students(db: Session = Depends(get_db), current_user=Depends(require_adm
         "name": s.name,
         "email": s.user.email if s.user else None,
         "photo_path": s.photo_path,
-        "has_embedding": bool(s.face_embedding),
+        "has_embedding": bool(s.face_embedding or s.face_embeddings),
+        "models_embedded": list(parse_student_embeddings(s).keys()),
     } for s in students]
 
 @router.post("/students")
@@ -171,13 +179,18 @@ def upload_student_face(
     # Baca bytes foto
     image_bytes = file.file.read()
 
-    # Extract embedding via InsightFace
-    embedding = extract_embedding_from_image(image_bytes)
-    if embedding is None:
-        raise HTTPException(
-            status_code=422,
-            detail="Wajah tidak terdeteksi di foto ini. Gunakan foto yang jelas dengan wajah menghadap kamera."
-        )
+    # V2 Single-shot enrolment: extract embeddings for ALL 3 models
+    # (Buffalo_S, EdgeFace-XS, GhostFaceNetV2) from 1 frontal photo
+    all_embeddings = extract_all_model_embeddings(image_bytes, models=SUPPORTED_MODELS)
+    if not all_embeddings:
+        # Fallback to V1 single-model helper (also preserves mocked tests)
+        single = extract_embedding_from_image(image_bytes)
+        if single is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Wajah tidak terdeteksi di foto ini. Gunakan foto yang jelas dengan wajah menghadap kamera."
+            )
+        all_embeddings = {"buffalo_s": single}
 
     # Simpan foto ke disk
     ext = _EXT.get(file.content_type, ".jpg")
@@ -195,15 +208,52 @@ def upload_student_face(
             except OSError:
                 pass
 
-    # Simpan path foto + embedding ke DB
+    # Simpan path foto + multi-model embeddings ke DB
     student.photo_path = f"/static/avatars/{fname}"
-    student.face_embedding = embedding_to_str(embedding)
+    primary_emb = all_embeddings.get("buffalo_s") or next(iter(all_embeddings.values()))
+    student.face_embedding = embedding_to_str(primary_emb)
+    student.face_embeddings = embeddings_dict_to_str(all_embeddings)
     db.commit()
 
     return {
-        "message": "Foto wajah berhasil diupload dan embedding tersimpan",
+        "message": "Foto wajah berhasil diupload dan embedding multi-model tersimpan",
         "photo_url": student.photo_path,
         "has_embedding": True,
+        "models_embedded": list(all_embeddings.keys()),
+    }
+
+
+@router.post("/students/reindex-embeddings")
+def reindex_student_embeddings(
+    db: Session = Depends(get_db),
+    current_user=Depends(require_admin),
+):
+    """Re-extract Buffalo_S, EdgeFace-XS, and GhostFaceNetV2 embeddings from stored student photos."""
+    students = db.query(Student).all()
+    updated = 0
+    skipped = 0
+    for s in students:
+        if not s.photo_path:
+            skipped += 1
+            continue
+        photo_file = _AVATAR_DIR / Path(s.photo_path).name
+        if not photo_file.is_file():
+            skipped += 1
+            continue
+        embs = extract_all_model_embeddings(str(photo_file), models=SUPPORTED_MODELS)
+        if not embs:
+            skipped += 1
+            continue
+        primary_emb = embs.get("buffalo_s") or next(iter(embs.values()))
+        s.face_embedding = embedding_to_str(primary_emb)
+        s.face_embeddings = embeddings_dict_to_str(embs)
+        updated += 1
+    db.commit()
+    return {
+        "message": f"Re-index selesai: {updated} mahasiswa diperbarui, {skipped} dilewati",
+        "updated": updated,
+        "skipped": skipped,
+        "models": list(SUPPORTED_MODELS),
     }
 
 @router.put("/students/{student_id}")

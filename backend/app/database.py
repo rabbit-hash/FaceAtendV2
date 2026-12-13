@@ -29,12 +29,18 @@ pool_config = {
 
 # For SQLite local dev (if DATABASE_URL contains 'sqlite')
 if "sqlite" in DATABASE_URL.lower():
-    from sqlalchemy.pool import StaticPool
-    engine = create_engine(
-        DATABASE_URL,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool
-    )
+    if ":memory:" in DATABASE_URL.lower():
+        from sqlalchemy.pool import StaticPool
+        engine = create_engine(
+            DATABASE_URL,
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool
+        )
+    else:
+        engine = create_engine(
+            DATABASE_URL,
+            connect_args={"check_same_thread": False}
+        )
 else:
     # PostgreSQL/Supabase: use connection pooling
     engine = create_engine(DATABASE_URL, **pool_config, connect_args=connect_args)

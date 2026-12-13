@@ -1,162 +1,150 @@
 """
-Face Recognition Engine — InsightFace Buffalo_S (Optimized)
-============================================================
-- Pretrained model, tidak perlu training ulang
-- 1 foto per mahasiswa cukup untuk registrasi
-- Embedding disimpan di DB (kolom face_embedding), bukan file JSON
-- Cosine similarity untuk matching
-- Optimized: buffalo_s model (5-10x faster than buffalo_l)
+Face Recognition Engine Facade — FaceAttend V2
+==============================================
+Delegates to the modular V2 CV layer (`app.cv`), while preserving all V1
+helper signatures (`extract_embedding_from_image`, `embedding_to_str`,
+`str_to_embedding`, `cosine_similarity`, `recognize_against_students`, etc.)
+for seamless backward compatibility.
 """
 
+from __future__ import annotations
+
+import base64
 import json
 import os
-import threading
+from typing import Dict, List, Optional
 
 import cv2
 import numpy as np
 from dotenv import load_dotenv
 
+from .cv.pipeline import (
+    SUPPORTED_MODELS,
+    cosine_similarity,
+    decode_bgr_image,
+    extract_all_model_embeddings,
+    get_models_status,
+    parse_student_embeddings,
+    process_frame_v2,
+)
+from .cv.recognizers import get_insight_app
+
 load_dotenv()
 
-THRESHOLD = float(os.getenv("FACE_MATCH_THRESHOLD", "0.4"))
-MATCH_MARGIN = float(os.getenv("FACE_MATCH_MARGIN", "0.05"))
+THRESHOLD = float(os.getenv("FACE_MATCH_THRESHOLD", "0.35"))
+MATCH_MARGIN = float(os.getenv("FACE_MATCH_MARGIN", "0.03"))
 
-# ── InsightFace app (lazy load, thread-safe) ──────────────
-_app = None
-_app_lock = threading.Lock()
-
-
-def get_insight_app():
-    """Lazy-load InsightFace dengan double-check locking agar thread-safe."""
-    global _app
-    if _app is None:
-        with _app_lock:
-            if _app is None:  # double-check setelah acquire lock
-                from insightface.app import FaceAnalysis
-                # OPTIMIZED: buffalo_s model (5-10x faster, 99.4% accuracy)
-                _app = FaceAnalysis(name="buffalo_s", providers=["CPUExecutionProvider"])
-                # OPTIMIZED: balanced det_size for speed + stability
-                _app.prepare(ctx_id=0, det_size=(416, 416))
-    return _app
+# Legacy alias used by some unit tests
+face_app = None
 
 
-# ── Embedding extraction ──────────────────────────────────
+def _decode_any_image(image_input) -> Optional[np.ndarray]:
+    if isinstance(image_input, str) and image_input.startswith("data:image"):
+        try:
+            payload = image_input.split(",", 1)[1]
+            raw = base64.b64decode(payload)
+            arr = np.frombuffer(raw, np.uint8)
+            return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        except Exception:
+            return None
+    return decode_bgr_image(image_input)
 
-def extract_embedding_from_image(image_input) -> list[float] | None:
-    """
-    Ekstrak embedding wajah dari gambar.
 
-    Args:
-        image_input: numpy array (BGR) atau bytes atau path string
-
-    Returns:
-        list[float] embedding 512-dim, atau None jika tidak ada wajah
-    """
-    app = get_insight_app()
-
-    # Konversi input ke numpy BGR array
-    if isinstance(image_input, (bytes, bytearray)):
-        np_arr = np.frombuffer(image_input, np.uint8)
-        img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
-    elif isinstance(image_input, str):
-        img = cv2.imread(image_input)
-    elif isinstance(image_input, np.ndarray):
-        img = image_input
-    else:
-        return None
-
+def detect_face(image_input):
+    """Detect faces using InsightFace app (helper preserved for unit test compatibility)."""
+    img = _decode_any_image(image_input)
     if img is None:
         return None
+    app = face_app if face_app is not None else get_insight_app()
+    faces = app.get(img)
+    return faces if faces else None
 
-    # OPTIMIZED: Resize large images to reduce processing time
-    h, w = img.shape[:2]
-    max_width = 800  # Good balance between speed and quality
-    if w > max_width:
-        ratio = max_width / w
-        new_w = max_width
-        new_h = int(h * ratio)
-        img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
-    try:
-        faces = app.get(img)
-        if not faces:
-            return None
-        # Ambil wajah dengan detection score tertinggi
-        best_face = max(faces, key=lambda f: f.det_score)
-        return best_face.embedding.tolist()
-    except Exception as e:
-        print(f"[InsightFace] extract_embedding error: {e}")
+def extract_embedding_from_image(image_input, model_name: str = "buffalo_s") -> Optional[List[float]]:
+    """Extract a single 512-d face embedding (primary face) for the requested model."""
+    embs = extract_all_model_embeddings(image_input, models=(model_name,))
+    if not embs or model_name not in embs:
         return None
+    return embs[model_name]
 
 
-def embedding_to_str(embedding: list[float]) -> str:
-    """Serialize embedding ke JSON string untuk disimpan di DB."""
+def embedding_to_str(embedding: List[float]) -> str:
+    """Serialize embedding list to JSON string."""
     return json.dumps(embedding)
 
 
-def str_to_embedding(s: str) -> list[float] | None:
-    """Deserialize embedding dari JSON string DB."""
+def embeddings_dict_to_str(embeddings: Dict[str, List[float]]) -> str:
+    """Serialize multi-model embeddings dict to JSON string."""
+    return json.dumps(embeddings)
+
+
+def str_to_embedding(s: Optional[str]) -> Optional[List[float]]:
+    """Deserialize embedding list from JSON string."""
     if not s:
         return None
     try:
-        return json.loads(s)
+        data = json.loads(s)
+        return data if isinstance(data, list) else None
     except Exception:
         return None
 
 
-# ── Cosine similarity ─────────────────────────────────────
+def calculate_similarity(a, b) -> float:
+    """Alias for cosine_similarity (preserved for unit tests)."""
+    return cosine_similarity(a, b)
 
-def cosine_similarity(a, b) -> float:
-    a = np.array(a, dtype=np.float64)
-    b = np.array(b, dtype=np.float64)
-    denom = np.linalg.norm(a) * np.linalg.norm(b)
-    if denom == 0:
-        return 0.0
-    return float(np.dot(a, b) / denom)
-
-
-# ── Recognition against enrolled candidates ──────────────
 
 def recognize_against_students(
     image_input,
-    students: list,  # list of Student ORM objects with face_embedding
-) -> tuple[int | None, float]:
+    students: list,
+    model_name: str = "buffalo_s",
+    liveness_enabled: bool = False,
+) -> tuple[Optional[int], float]:
     """
-    Kenali wajah dari gambar, bandingkan hanya dengan mahasiswa terdaftar.
-
-    Args:
-        image_input: numpy array BGR / bytes / path
-        students: list Student ORM objects (harus punya .id dan .face_embedding)
-
-    Returns:
-        (student_id | None, best_score)
+    Backward-compatible single-face recognition wrapper around `process_frame_v2`.
+    Returns `(best_student_id | None, best_score)`.
     """
-    # Filter mahasiswa yang punya embedding
-    candidates = []
-    for s in students:
-        emb = str_to_embedding(s.face_embedding)
-        if emb:
-            candidates.append((s.id, emb))
-
-    if not candidates:
+    result = process_frame_v2(
+        image_input=image_input,
+        students=students,
+        model_name=model_name,
+        liveness_enabled=liveness_enabled,
+        low_light_mode="off",
+        max_faces=5,
+    )
+    faces = result.get("faces") or []
+    if not faces:
         return None, 0.0
+    recognized = [f for f in faces if f.get("recognized")]
+    if recognized:
+        best = max(recognized, key=lambda x: x["score"])
+        return best["student_id"], float(best["score"])
+    best_any = max(faces, key=lambda x: x["score"])
+    return None, float(best_any["score"])
 
-    # Extract embedding dari foto yang masuk
-    face_emb = extract_embedding_from_image(image_input)
-    if face_emb is None:
-        return None, 0.0
 
-    # Hitung similarity vs semua kandidat
-    scores = [(sid, cosine_similarity(face_emb, emb)) for sid, emb in candidates]
-    scores.sort(key=lambda x: x[1], reverse=True)
+def recognize_face(image_input, students: list, **kwargs):
+    """V2 multi-face recognition entry point."""
+    return process_frame_v2(image_input=image_input, students=students, **kwargs)
 
-    best_sid, best_sc = scores[0]
-    second_sc = scores[1][1] if len(scores) > 1 else 0.0
 
-    thr = float(os.getenv("FACE_MATCH_THRESHOLD", "0.4"))
-    margin = float(os.getenv("FACE_MATCH_MARGIN", "0.05"))
-
-    if best_sc >= thr and (best_sc - second_sc) >= margin:
-        return best_sid, float(best_sc)
-
-    return None, float(best_sc)
+__all__ = [
+    "SUPPORTED_MODELS",
+    "THRESHOLD",
+    "MATCH_MARGIN",
+    "face_app",
+    "get_insight_app",
+    "detect_face",
+    "extract_embedding_from_image",
+    "extract_all_model_embeddings",
+    "embedding_to_str",
+    "embeddings_dict_to_str",
+    "str_to_embedding",
+    "parse_student_embeddings",
+    "cosine_similarity",
+    "calculate_similarity",
+    "recognize_against_students",
+    "recognize_face",
+    "process_frame_v2",
+    "get_models_status",
+]

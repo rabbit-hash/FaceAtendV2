@@ -3,7 +3,7 @@ import Sidebar from '../../components/Sidebar';
 import api from '../../utils/api';
 import AnimatedSection from '../../components/AnimatedSection';
 import GlassCard from '../../components/GlassCard';
-import { Plus, Trash2, Users, AlertCircle, CheckCircle2, Camera, Upload } from 'lucide-react';
+import { Plus, Trash2, Users, AlertCircle, CheckCircle2, Camera, Upload, RefreshCw } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { clsx } from 'clsx';
 
@@ -17,8 +17,24 @@ export default function AdminMahasiswa() {
 
   // Face upload state
   const [uploadingFaceId, setUploadingFaceId] = useState(null);
+  const [reindexing, setReindexing] = useState(false);
   const [faceUploadError, setFaceUploadError] = useState('');
   const faceInputRef = useRef(null);
+
+  const handleReindexAll = async () => {
+    setReindexing(true);
+    setFaceUploadError('');
+    try {
+      const r = await api.post('/api/users/students/reindex-embeddings');
+      setSuccess(r.data?.message || 'Embedding 3 model berhasil diperbarui!');
+      fetchStudents();
+      setTimeout(() => setSuccess(''), 4000);
+    } catch (e) {
+      setFaceUploadError(e.response?.data?.detail || 'Gagal re-index embedding');
+    } finally {
+      setReindexing(false);
+    }
+  };
 
   const fetchStudents = async () => {
     try {
@@ -87,12 +103,23 @@ export default function AdminMahasiswa() {
             <h1 className="page-title">Data Mahasiswa</h1>
             <p className="page-sub">Kelola akun, info, dan data wajah mahasiswa terdaftar</p>
           </div>
-          <button
-            className="btn btn-primary shadow-lg shadow-[var(--accent)]/20 px-6"
-            onClick={() => { setShowModal(true); setError(''); }}
-          >
-            <Plus size={18} /> Tambah Mahasiswa
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              className="btn btn-ghost border border-[var(--border)] px-4"
+              onClick={handleReindexAll}
+              disabled={reindexing}
+              title="Ekstrak ulang embedding Buffalo_S, EdgeFace-XS, dan GhostFaceNetV2 dari foto tersimpan"
+            >
+              <RefreshCw size={16} className={reindexing ? 'animate-spin' : ''} />
+              {reindexing ? 'Re-indexing...' : 'Re-index 3 Model'}
+            </button>
+            <button
+              className="btn btn-primary shadow-lg shadow-[var(--accent)]/20 px-6"
+              onClick={() => { setShowModal(true); setError(''); }}
+            >
+              <Plus size={18} /> Tambah Mahasiswa
+            </button>
+          </div>
         </AnimatedSection>
 
         <AnimatePresence>
@@ -150,8 +177,14 @@ export default function AdminMahasiswa() {
                         <td className="text-center">
                           <div className="flex items-center justify-center gap-2">
                             {s.has_embedding ? (
-                              <span className="badge badge-green flex items-center gap-1">
-                                <CheckCircle2 size={11} /> Terdaftar
+                              <span
+                                className="badge badge-green flex items-center gap-1"
+                                title={`Model aktif: ${(s.models_embedded || ['buffalo_s']).join(', ')}`}
+                              >
+                                <CheckCircle2 size={11} />
+                                {s.models_embedded?.length
+                                  ? `${s.models_embedded.length}/3 Model`
+                                  : 'Terdaftar'}
                               </span>
                             ) : (
                               <span className="badge badge-amber flex items-center gap-1">

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Time, Date, CheckConstraint
+from sqlalchemy import Boolean, Column, Float, Integer, String, Text, DateTime, ForeignKey, Time, Date, CheckConstraint
 from sqlalchemy.orm import relationship
 from .database import Base
 import datetime
@@ -26,6 +26,8 @@ class Student(Base):
     name = Column(String(255))
     photo_path = Column(String(255), nullable=True)
     face_embedding = Column(Text, nullable=True)
+    # V2: Multi-model embeddings JSON: {"buffalo_s": [...], "edgeface_xs": [...], "ghostfacenet_v2": [...]}
+    face_embeddings = Column(Text, nullable=True)
     user = relationship("User")
     attendances = relationship("Attendance", back_populates="student")
     enrollments = relationship("Enrollment", back_populates="student")
@@ -121,9 +123,51 @@ class Attendance(Base):
     session_id = Column(Integer, ForeignKey("attendance_sessions.id"), nullable=True)
     check_in_time = Column(DateTime, default=datetime.datetime.now)
     status = Column(String(20), default='hadir')
+    # V2 telemetry fields
+    model_used = Column(String(32), nullable=True)
+    confidence_score = Column(Float, nullable=True)
+    liveness_score = Column(Float, nullable=True)
+    low_light_enhanced = Column(Boolean, default=False, nullable=True)
     student = relationship("Student", back_populates="attendances")
     schedule = relationship("Schedule", back_populates="attendances")
     session = relationship("AttendanceSession", back_populates="attendances")
     __table_args__ = (
         CheckConstraint("status IN ('hadir', 'terlambat')", name="ck_attendances_status"),
     )
+
+
+class ExperimentLog(Base):
+    """Structured telemetry log for FaceAttend V2 classroom experiments (E1, E2, E3)."""
+    __tablename__ = "experiment_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    experiment_type = Column(String(16), index=True)  # E1_trigger | E2_recognition | E3_antispoof
+    session_id = Column(Integer, ForeignKey("attendance_sessions.id"), nullable=True)
+    trigger_type = Column(String(24), nullable=True)  # high_five | thumbs_up | smile | manual
+    lighting_condition = Column(String(16), nullable=True)  # normal | dim
+    lux_value = Column(Float, nullable=True)
+    model_name = Column(String(32), nullable=True)  # buffalo_s | edgeface_xs | ghostfacenet_v2
+    zero_dce_enabled = Column(Boolean, default=False)
+    liveness_enabled = Column(Boolean, default=True)
+    # Trigger metrics (E1)
+    trigger_response_ms = Column(Float, nullable=True)
+    is_false_trigger = Column(Boolean, nullable=True)
+    # Backend latency breakdown (ms) (E2)
+    enhance_ms = Column(Float, nullable=True)
+    detect_ms = Column(Float, nullable=True)
+    liveness_ms = Column(Float, nullable=True)
+    recognition_ms = Column(Float, nullable=True)
+    total_backend_ms = Column(Float, nullable=True)
+    # Recognition & FAS outputs (E2 & E3)
+    faces_detected = Column(Integer, default=0)
+    faces_live = Column(Integer, default=0)
+    faces_spoof = Column(Integer, default=0)
+    faces_recognized = Column(Integer, default=0)
+    liveness_score = Column(Float, nullable=True)
+    is_live_pred = Column(Boolean, nullable=True)
+    recognition_score = Column(Float, nullable=True)
+    predicted_label = Column(String(128), nullable=True)
+    ground_truth_label = Column(String(128), nullable=True)  # student name/id or bona_fide/print/replay
+    mean_luma = Column(Float, nullable=True)
+    sharpness_score = Column(Float, nullable=True)
+    metadata_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.now)

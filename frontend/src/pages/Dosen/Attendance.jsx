@@ -4,161 +4,113 @@ import Sidebar from '../../components/Sidebar';
 import api from '../../utils/api';
 import AnimatedSection from '../../components/AnimatedSection';
 import GlassCard from '../../components/GlassCard';
-import { Camera, Power, X, PlusCircle, UserCheck, Edit3, Trash2, Smile } from 'lucide-react';
+import {
+  Camera,
+  Power,
+  X,
+  PlusCircle,
+  UserCheck,
+  Edit3,
+  Trash2,
+  Hand,
+  ThumbsUp,
+  Smile,
+  ShieldCheck,
+  ShieldAlert,
+  Sun,
+  Cpu,
+  Download,
+  FlaskConical,
+  AlertTriangle,
+} from 'lucide-react';
 import { clsx } from 'clsx';
+import {
+  CONSECUTIVE_FRAMES_REQUIRED,
+  COOLDOWN_MS,
+  captureSharpestOfThree,
+  getMediaPipeFaceMesh,
+  getMediaPipeHands,
+  isHighFivePose,
+  isSmilePose,
+  isThumbsUpPose,
+} from '../../utils/gestureTriggers';
 
-// ── MediaPipe FaceMesh loader (CDN, pinned versions) ────────
-const MEDIAPIPE_CAMERA_UTILS_VERSION = '0.3.1675466862';
-const MEDIAPIPE_FACE_MESH_VERSION = '0.4.1633559619';
+const TRIGGER_OPTIONS = [
+  { value: 'high_five', label: 'High-Five (V2)', icon: Hand, hint: 'Angkat telapak tangan terbuka (5 jari)' },
+  { value: 'thumbs_up', label: 'Thumbs-Up (Uji E1)', icon: ThumbsUp, hint: 'Acungkan jempol ke kamera' },
+  { value: 'smile', label: 'Smile (V1)', icon: Smile, hint: 'Senyum ke arah kamera' },
+  { value: 'manual', label: 'Manual', icon: Camera, hint: 'Klik tombol Capture Manual' },
+];
 
-let faceMeshInstance = null;
-async function getFaceMesh() {
-  if (faceMeshInstance) return faceMeshInstance;
-  // Load MediaPipe via CDN scripts (sequential to avoid race condition)
-  if (!window.FaceMesh) {
-    await new Promise((resolve, reject) => {
-      const s1 = document.createElement('script');
-      s1.src = `https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@${MEDIAPIPE_CAMERA_UTILS_VERSION}/camera_utils.js`;
-      s1.crossOrigin = 'anonymous';
-      s1.onload = () => {
-        const s2 = document.createElement('script');
-        s2.src = `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@${MEDIAPIPE_FACE_MESH_VERSION}/face_mesh.js`;
-        s2.crossOrigin = 'anonymous';
-        s2.onload = resolve;
-        s2.onerror = reject;
-        document.head.appendChild(s2);
-      };
-      s1.onerror = reject;
-      document.head.appendChild(s1);
-    });
-  }
-  const fm = new window.FaceMesh({
-    locateFile: (f) =>
-      `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@${MEDIAPIPE_FACE_MESH_VERSION}/${f}`,
-  });
-  fm.setOptions({
-    maxNumFaces: 1,
-    refineLandmarks: true,
-    minDetectionConfidence: 0.5,
-    minTrackingConfidence: 0.5,
-  });
-  faceMeshInstance = fm;
-  return fm;
-}
+const MODEL_OPTIONS = [
+  { value: 'buffalo_s', label: 'Buffalo_S (Baseline)' },
+  { value: 'edgeface_xs', label: 'EdgeFace-XS (1.77M)' },
+  { value: 'ghostfacenet_v2', label: 'GhostFaceNetV2' },
+];
 
-// ── Smile detection via mouth landmarks ─────────────────────
-// MediaPipe 468-point face mesh landmark indices
-const MOUTH_TOP    = 13;   // upper lip center
-const MOUTH_BOTTOM = 14;   // lower lip center
-const MOUTH_LEFT   = 61;   // left mouth corner
-const MOUTH_RIGHT  = 291;  // right mouth corner
-const LEFT_EYE_OUTER  = 33;   // left eye outer corner
-const RIGHT_EYE_OUTER = 263;  // right eye outer corner
-const NOSE_TIP     = 1;    // nose tip for vertical reference
-
-// Temporal smoothing: butuh N frame berturut-turut terdeteksi senyum
-const SMILE_FRAME_THRESHOLD = 5; // harus 5 frame berturut-turut
-let smileFrameCount = 0;
-
-function detectSmile(landmarks) {
-  // Tidak ada wajah terdeteksi → reset counter, return false
-  if (!landmarks || landmarks.length === 0) {
-    smileFrameCount = 0;
-    return false;
-  }
-  const lm = landmarks[0];
-  // MediaPipe FaceMesh harus punya 468 landmarks
-  if (!lm || lm.length < 468) {
-    smileFrameCount = 0;
-    return false;
-  }
-
-  const top    = lm[MOUTH_TOP];
-  const bottom = lm[MOUTH_BOTTOM];
-  const left   = lm[MOUTH_LEFT];
-  const right  = lm[MOUTH_RIGHT];
-  const eyeL   = lm[LEFT_EYE_OUTER];
-  const eyeR   = lm[RIGHT_EYE_OUTER];
-  const nose   = lm[NOSE_TIP];
-
-  // Validasi: semua landmark harus punya koordinat valid
-  if (!top || !bottom || !left || !right || !eyeL || !eyeR || !nose) {
-    smileFrameCount = 0;
-    return false;
-  }
-
-  // Face width (eye-to-eye) harus cukup besar → wajah benar-benar ada di frame
-  const faceWidth = Math.abs(eyeR.x - eyeL.x);
-  if (faceWidth < 0.08) {
-    smileFrameCount = 0;
-    return false; // wajah terlalu kecil / jauh
-  }
-
-  const mouthWidth  = Math.abs(right.x - left.x);
-  const mouthHeight = Math.abs(bottom.y - top.y);
-
-  // Smile ratio: mouth width relative to face width
-  // Neutral: ~0.45-0.55, Smile: >0.62
-  const smileRatio = mouthWidth / faceWidth;
-
-  // Mouth Aspect Ratio (MAR): height/width
-  // Neutral closed mouth: ~0.05-0.15, Open smile: >0.30
-  const mar = mouthHeight / (mouthWidth + 1e-6);
-
-  // Corner lift: sudut bibir naik relatif ke hidung
-  // Senyum = corners naik (y lebih kecil = lebih atas di frame)
-  const avgCornerY = (left.y + right.y) / 2;
-  const noseMouthDist = Math.abs(nose.y - avgCornerY);
-  const cornerLiftRatio = noseMouthDist / faceWidth;
-  // Neutral: ~0.25-0.35, Smile: <0.22 (corners naik mendekati hidung)
-
-  // Deteksi senyum: harus memenuhi kriteria ketat
-  const isSmiling = (
-    // Senyum lebar (bibir melebar signifikan)
-    smileRatio > 0.62 ||
-    // Mulut terbuka lebar (tertawa)
-    mar > 0.35 ||
-    // Kombinasi: bibir agak lebar + mulut agak terbuka
-    (smileRatio > 0.56 && mar > 0.20)
-  );
-
-  if (isSmiling) {
-    smileFrameCount++;
-  } else {
-    smileFrameCount = 0;
-  }
-
-  // Hanya return true jika terdeteksi senyum selama N frame berturut-turut
-  return smileFrameCount >= SMILE_FRAME_THRESHOLD;
-}
-
-// ── Main component ──────────────────────────────────────────
 export default function DosenAttendance() {
-  const webcamRef   = useRef(null);
-  const canvasRef   = useRef(null);
-  const rafRef      = useRef(null);
-  const cooldownRef = useRef(false);   // anti-spam 3 detik setelah capture
-  const processingRef = useRef(false); // ref version to avoid stale closure
-  const startTimeoutRef = useRef(null); // untuk clearTimeout saat stopCamera
+  const webcamRef = useRef(null);
+  const rafRef = useRef(null);
+  const cooldownRef = useRef(false);
+  const processingRef = useRef(false);
+  const startTimeoutRef = useRef(null);
+  const frameStreakRef = useRef(0);
+  const gestureStartTsRef = useRef(null);
+  const activeLoopStopRef = useRef(null);
 
-  const [schedules,        setSchedules]        = useState([]);
-  const [sessions,         setSessions]          = useState([]);
-  const [selectedSchedule, setSelectedSchedule]  = useState('');
-  const [activeSessionId,  setActiveSessionId]   = useState(null);
-  const [isCameraActive,   setIsCameraActive]    = useState(false);
-  const [log,              setLog]               = useState([]);
-  const [liveStatus,       setLiveStatus]        = useState('');
-  const [smileDetected,    setSmileDetected]     = useState(false);
-  const [loading,          setLoading]           = useState(true);
-  const [processing,       setProcessing]        = useState(false);
+  const [schedules, setSchedules] = useState([]);
+  const [sessions, setSessions] = useState([]);
+  const [selectedSchedule, setSelectedSchedule] = useState('');
+  const [activeSessionId, setActiveSessionId] = useState(null);
+  const [isCameraActive, setIsCameraActive] = useState(false);
+  const [log, setLog] = useState([]);
+  const [liveStatus, setLiveStatus] = useState('');
+  const [gestureStreak, setGestureStreak] = useState(0);
+  const [gestureActive, setGestureActive] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [processing, setProcessing] = useState(false);
+
+  // V2 CV configuration state
+  const [triggerMode, setTriggerMode] = useState('high_five');
+  const [selectedModel, setSelectedModel] = useState('buffalo_s');
+  const [lowLightMode, setLowLightMode] = useState('auto'); // auto | on | off
+  const [livenessEnabled, setLivenessEnabled] = useState(true);
+  const [lastCaptureResult, setLastCaptureResult] = useState(null);
+  const [lastTriggerMs, setLastTriggerMs] = useState(null);
+
+  // Experiment mode (E1, E2, E3 logging)
+  const [experimentMode, setExperimentMode] = useState(false);
+  const [experimentType, setExperimentType] = useState('E2_recognition');
+  const [lightingCondition, setLightingCondition] = useState('normal');
+  const [luxValue, setLuxValue] = useState('');
+  const [groundTruthLabel, setGroundTruthLabel] = useState('');
+  const [expCount, setExpCount] = useState(0);
+
+  // Keep refs synced with state for RAF callbacks
+  const configRef = useRef({});
+  configRef.current = {
+    triggerMode,
+    selectedModel,
+    lowLightMode,
+    livenessEnabled,
+    experimentMode,
+    experimentType,
+    lightingCondition,
+    luxValue,
+    groundTruthLabel,
+  };
 
   // Override modal
-  const [showOverrideModal,  setShowOverrideModal]  = useState(false);
-  const [editingSchedule,    setEditingSchedule]    = useState(null);
-  const [editingOverrideId,  setEditingOverrideId]  = useState(null);
-  const [overrideForm,       setOverrideForm]       = useState({
-    original_date: '', replacement_date: '',
-    new_start_time: '', new_end_time: '', new_room: '', reason: '',
+  const [showOverrideModal, setShowOverrideModal] = useState(false);
+  const [editingSchedule, setEditingSchedule] = useState(null);
+  const [editingOverrideId, setEditingOverrideId] = useState(null);
+  const [overrideForm, setOverrideForm] = useState({
+    original_date: '',
+    replacement_date: '',
+    new_start_time: '',
+    new_end_time: '',
+    new_room: '',
+    reason: '',
   });
 
   // ── Data fetching ─────────────────────────────────────────
@@ -179,123 +131,293 @@ export default function DosenAttendance() {
     }
   }, []);
 
-  useEffect(() => { refreshData(); }, [refreshData]);
+  useEffect(() => {
+    refreshData();
+  }, [refreshData]);
 
-  // ── Add to live log ───────────────────────────────────────
-  const addLog = useCallback((entry) => {
-    setLog((prev) => {
-      const key = `${entry.nim}_${activeSessionId}`;
-      if (prev.find((p) => p._key === key)) return prev;
-      return [{
-        ...entry,
-        _key: key,
-        time: new Date().toLocaleTimeString('id-ID', {
-          hour: '2-digit', minute: '2-digit', second: '2-digit',
-        }),
-      }, ...prev];
-    });
-  }, [activeSessionId]);
-
-  // ── Capture & recognize ───────────────────────────────────
-  const captureAndRecognize = useCallback(async (sessionId) => {
-    // processingRef sudah di-set true oleh onResults sebelum memanggil fungsi ini
-    if (!webcamRef.current || cooldownRef.current) {
-      processingRef.current = false;
-      return;
-    }
-
-    const imgSrc = webcamRef.current.getScreenshot();
-    if (!imgSrc) {
-      processingRef.current = false;
-      return;
-    }
-
-    cooldownRef.current = true;
-    setProcessing(true);
-    setLiveStatus('🔍 Memproses wajah...');
-
-    try {
-      const res = await api.post('/api/face/recognize', {
-        image: imgSrc,
-        session_id: sessionId,
+  // ── Add entries to live log (supports multi-face group capture!) ──
+  const addLogEntries = useCallback(
+    (entries) => {
+      if (!entries || entries.length === 0) return;
+      const nowStr = new Date().toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
       });
-      const d = res.data;
+      setLog((prev) => {
+        const next = [...prev];
+        for (const entry of entries) {
+          const key = `${entry.nim}_${activeSessionId}`;
+          if (!next.find((p) => p._key === key)) {
+            next.unshift({ ...entry, _key: key, time: nowStr });
+          }
+        }
+        return next;
+      });
+    },
+    [activeSessionId]
+  );
 
-      if (!d.recognized) {
-        setLiveStatus(d.message || '❌ Wajah tidak dikenali');
-      } else if (d.rejected) {
-        setLiveStatus(`⚠ ${d.name}: Tidak terdaftar di MK ini`);
-      } else if (d.already_absent) {
-        setLiveStatus(`⚠ ${d.name} sudah terekam di sesi ini`);
-      } else {
-        setLiveStatus(`✓ ${d.name} — ${d.status === 'hadir' ? 'Hadir' : 'Terlambat'}`);
-        addLog(d);
-      }
-    } catch (err) {
-      const msg = err?.response?.data?.detail || 'Gagal menghubungi server';
-      setLiveStatus(`❌ Error: ${msg}`);
-    } finally {
-      processingRef.current = false;
-      setProcessing(false);
-      // Cooldown 3 detik sebelum bisa capture lagi
-      setTimeout(() => {
-        cooldownRef.current = false;
-        setLiveStatus('😊 Senyum untuk absen...');
-      }, 3000);
-    }
-  }, [addLog]);
+  // ── Helper: idle prompt text per trigger ──────────────────
+  const getIdleStatusText = useCallback((mode) => {
+    const found = TRIGGER_OPTIONS.find((t) => t.value === mode);
+    if (!found) return 'Siap menerima absensi...';
+    if (mode === 'high_five') return '✋ Angkat tangan (High-Five) untuk absen...';
+    if (mode === 'thumbs_up') return '👍 Acungkan jempol (Thumbs-Up) untuk absen...';
+    if (mode === 'smile') return '😊 Senyum ke kamera untuk absen...';
+    return '📷 Mode Manual — klik Capture Sekarang';
+  }, []);
 
-  // ── MediaPipe smile detection loop ───────────────────────
-  const startSmileDetection = useCallback((sessionId) => {
-    let fm = null;
-    let active = true;
-
-    const init = async () => {
-      try {
-        setLiveStatus('⏳ Memuat model deteksi wajah...');
-        fm = await getFaceMesh();
-        setLiveStatus('😊 Senyum untuk absen...');
-      } catch (err) {
-        console.error('FaceMesh load error:', err);
-        setLiveStatus('❌ Gagal memuat model deteksi wajah. Cek koneksi internet.');
+  // ── Sharpest-of-3 Capture & V2 Recognize ──────────────────
+  const captureAndRecognize = useCallback(
+    async (sessionId, triggerResponseMs = null, overrideTriggerType = null) => {
+      const videoEl = webcamRef.current?.video;
+      if (!videoEl || cooldownRef.current) {
+        processingRef.current = false;
         return;
       }
 
-      fm.onResults((results) => {
-        if (!active) return;
-        const lms = results.multiFaceLandmarks;
-        const isSmiling = detectSmile(lms);
-        setSmileDetected(isSmiling);
+      cooldownRef.current = true;
+      setProcessing(true);
+      setLiveStatus('📸 Memilih frame tertajam (3 frame)...');
 
-        if (isSmiling && !cooldownRef.current && !processingRef.current) {
-          processingRef.current = true; // set SEBELUM async call untuk cegah double-fire
-          captureAndRecognize(sessionId);
+      const cfg = configRef.current;
+
+      try {
+        const captured = await captureSharpestOfThree(videoEl);
+        if (!captured?.dataUrl) {
+          setLiveStatus('❌ Gagal mengambil gambar dari kamera');
+          return;
         }
+
+        setLiveStatus(
+          `🔍 Memproses (${cfg.selectedModel}${cfg.livenessEnabled ? ' + Anti-Spoof' : ''})...`
+        );
+
+        const payload = {
+          image: captured.dataUrl,
+          session_id: sessionId,
+          model_name: cfg.selectedModel,
+          liveness_enabled: cfg.livenessEnabled,
+          low_light_mode: cfg.lowLightMode,
+          trigger_type: overrideTriggerType || cfg.triggerMode,
+          trigger_response_ms: triggerResponseMs,
+        };
+
+        if (cfg.experimentMode) {
+          payload.log_experiment = true;
+          payload.experiment_type = cfg.experimentType;
+          payload.lighting_condition = cfg.lightingCondition;
+          if (cfg.luxValue !== '') payload.lux_value = Number(cfg.luxValue);
+          if (cfg.groundTruthLabel.trim()) {
+            payload.ground_truth_label = cfg.groundTruthLabel.trim();
+          }
+        }
+
+        const res = await api.post('/api/face/recognize', payload);
+        const d = res.data;
+        setLastCaptureResult({
+          ...d,
+          clientSharpness: captured.sharpnessScore,
+          frameScores: captured.frameScores,
+        });
+        if (cfg.experimentMode) setExpCount((c) => c + 1);
+
+        if (d.recorded && d.recorded.length > 0) {
+          setLiveStatus(`✓ ${d.message}`);
+          addLogEntries(d.recorded);
+        } else if (d.spoof_detected && !d.recognized) {
+          setLiveStatus(`🛑 ${d.message}`);
+        } else if (d.already_absent) {
+          setLiveStatus(`⚠ ${d.message}`);
+        } else if (!d.recognized) {
+          setLiveStatus(`❌ ${d.message || 'Wajah tidak dikenali'}`);
+        } else {
+          setLiveStatus(`✓ ${d.message}`);
+        }
+      } catch (err) {
+        const msg = err?.response?.data?.detail || 'Gagal menghubungi server';
+        setLiveStatus(`❌ Error: ${msg}`);
+      } finally {
+        processingRef.current = false;
+        setProcessing(false);
+        frameStreakRef.current = 0;
+        gestureStartTsRef.current = null;
+        setGestureStreak(0);
+        setGestureActive(false);
+
+        setTimeout(() => {
+          cooldownRef.current = false;
+          setLiveStatus(getIdleStatusText(configRef.current.triggerMode));
+        }, COOLDOWN_MS);
+      }
+    },
+    [addLogEntries, getIdleStatusText]
+  );
+
+  // ── Log E1 False Trigger trial manually ───────────────────
+  const handleLogFalseTrigger = async (isFalse) => {
+    try {
+      const cfg = configRef.current;
+      await api.post('/api/experiments/log', {
+        experiment_type: 'E1_trigger',
+        session_id: activeSessionId,
+        trigger_type: cfg.triggerMode,
+        lighting_condition: cfg.lightingCondition,
+        lux_value: cfg.luxValue !== '' ? Number(cfg.luxValue) : null,
+        trigger_response_ms: lastTriggerMs,
+        is_false_trigger: isFalse,
       });
+      setExpCount((c) => c + 1);
+      setLiveStatus(
+        isFalse
+          ? '📝 Tercatat: False Trigger (E1)'
+          : '📝 Tercatat: Non-Trigger Benar / No False Fire (E1)'
+      );
+    } catch (err) {
+      alert(err?.response?.data?.detail || 'Gagal mencatat log E1');
+    }
+  };
 
-      const sendFrame = async () => {
-        if (!active) return;
-        if (webcamRef.current?.video?.readyState === 4) {
-          await fm.send({ image: webcamRef.current.video });
+  // ── Export CSV of all experiment logs ─────────────────────
+  const handleExportCsv = async () => {
+    try {
+      const res = await api.get('/api/experiments/export.csv', { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', 'faceattend_v2_experiments.csv');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      alert('Gagal mengunduh CSV eksperimen');
+    }
+  };
+
+  // ── Gesture / Expression Detection Loop ───────────────────
+  const startDetectionLoop = useCallback(
+    (sessionId, mode) => {
+      if (activeLoopStopRef.current) {
+        activeLoopStopRef.current();
+        activeLoopStopRef.current = null;
+      }
+
+      frameStreakRef.current = 0;
+      gestureStartTsRef.current = null;
+      setGestureStreak(0);
+      setGestureActive(false);
+
+      if (mode === 'manual') {
+        setLiveStatus(getIdleStatusText('manual'));
+        return;
+      }
+
+      let active = true;
+      let detector = null;
+
+      const handlePoseMatch = (matched) => {
+        if (!active || cooldownRef.current || processingRef.current) return;
+        if (matched) {
+          if (frameStreakRef.current === 0) {
+            gestureStartTsRef.current = performance.now();
+          }
+          frameStreakRef.current += 1;
+          setGestureStreak(Math.min(frameStreakRef.current, CONSECUTIVE_FRAMES_REQUIRED));
+          setGestureActive(true);
+
+          if (frameStreakRef.current >= CONSECUTIVE_FRAMES_REQUIRED) {
+            const responseMs = gestureStartTsRef.current
+              ? Number((performance.now() - gestureStartTsRef.current).toFixed(2))
+              : null;
+            setLastTriggerMs(responseMs);
+            processingRef.current = true;
+            captureAndRecognize(sessionId, responseMs, mode);
+          }
+        } else {
+          frameStreakRef.current = 0;
+          gestureStartTsRef.current = null;
+          setGestureStreak(0);
+          setGestureActive(false);
         }
-        rafRef.current = requestAnimationFrame(sendFrame);
       };
-      sendFrame();
-    };
 
-    init().catch(console.error);
+      const init = async () => {
+        try {
+          if (mode === 'high_five' || mode === 'thumbs_up') {
+            setLiveStatus('⏳ Memuat MediaPipe Hands (21 landmarks)...');
+            detector = await getMediaPipeHands();
+            detector.onResults((results) => {
+              if (!active) return;
+              const hands = results.multiHandLandmarks || [];
+              const handedness = results.multiHandedness || [];
+              let matched = false;
+              for (let i = 0; i < hands.length; i++) {
+                const conf = handedness[i]?.score ?? 1.0;
+                if (mode === 'high_five' && isHighFivePose(hands[i], conf)) {
+                  matched = true;
+                  break;
+                }
+                if (mode === 'thumbs_up' && isThumbsUpPose(hands[i], conf)) {
+                  matched = true;
+                  break;
+                }
+              }
+              handlePoseMatch(matched);
+            });
+          } else {
+            setLiveStatus('⏳ Memuat MediaPipe FaceMesh...');
+            detector = await getMediaPipeFaceMesh();
+            detector.onResults((results) => {
+              if (!active) return;
+              const matched = isSmilePose(results.multiFaceLandmarks);
+              handlePoseMatch(matched);
+            });
+          }
+          if (active) setLiveStatus(getIdleStatusText(mode));
+        } catch (err) {
+          console.error('MediaPipe load error:', err);
+          if (active) {
+            setLiveStatus('❌ Gagal memuat MediaPipe dari CDN. Gunakan tombol Capture Manual.');
+          }
+          return;
+        }
 
-    return () => {
-      active = false;
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    };
-  }, [captureAndRecognize]);
+        const sendFrame = async () => {
+          if (!active) return;
+          if (webcamRef.current?.video?.readyState === 4 && detector) {
+            try {
+              await detector.send({ image: webcamRef.current.video });
+            } catch {
+              // Ignore transient frame errors
+            }
+          }
+          if (active) rafRef.current = requestAnimationFrame(sendFrame);
+        };
+        sendFrame();
+      };
+
+      init().catch(console.error);
+
+      activeLoopStopRef.current = () => {
+        active = false;
+        if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      };
+    },
+    [captureAndRecognize, getIdleStatusText]
+  );
 
   // ── Camera controls ───────────────────────────────────────
   const stopCamera = useCallback(() => {
     setIsCameraActive(false);
-    setSmileDetected(false);
+    setGestureActive(false);
+    setGestureStreak(0);
     setLiveStatus('');
+    if (activeLoopStopRef.current) {
+      activeLoopStopRef.current();
+      activeLoopStopRef.current = null;
+    }
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     if (startTimeoutRef.current) {
       clearTimeout(startTimeoutRef.current);
@@ -303,13 +425,25 @@ export default function DosenAttendance() {
     }
   }, []);
 
-  const startCamera = useCallback((sessionId) => {
-    stopCamera();
-    setIsCameraActive(true);
-    setLiveStatus('😊 Senyum untuk absen...');
-    // Delay sedikit agar webcam siap
-    startTimeoutRef.current = setTimeout(() => startSmileDetection(sessionId), 1500);
-  }, [stopCamera, startSmileDetection]);
+  const startCamera = useCallback(
+    (sessionId) => {
+      stopCamera();
+      setIsCameraActive(true);
+      setLiveStatus(getIdleStatusText(configRef.current.triggerMode));
+      startTimeoutRef.current = setTimeout(
+        () => startDetectionLoop(sessionId, configRef.current.triggerMode),
+        1200
+      );
+    },
+    [stopCamera, startDetectionLoop, getIdleStatusText]
+  );
+
+  // Restart gesture detector if user switches trigger mode while camera is live
+  useEffect(() => {
+    if (isCameraActive && activeSessionId) {
+      startDetectionLoop(activeSessionId, triggerMode);
+    }
+  }, [triggerMode, isCameraActive, activeSessionId, startDetectionLoop]);
 
   useEffect(() => () => stopCamera(), [stopCamera]);
 
@@ -324,6 +458,7 @@ export default function DosenAttendance() {
       if (sessionId) {
         setActiveSessionId(sessionId);
         setLog([]);
+        setLastCaptureResult(null);
         await refreshData();
         startCamera(sessionId);
       }
@@ -349,12 +484,12 @@ export default function DosenAttendance() {
     setEditingSchedule(schedule);
     setEditingOverrideId(override?.id || null);
     setOverrideForm({
-      original_date:   override?.original_date   || schedule.upcoming_regular_date || '',
+      original_date: override?.original_date || schedule.upcoming_regular_date || '',
       replacement_date: override?.replacement_date || '',
-      new_start_time:  override?.new_start_time  || schedule.start_time,
-      new_end_time:    override?.new_end_time    || schedule.end_time,
-      new_room:        override?.new_room        || schedule.room,
-      reason:          override?.reason          || '',
+      new_start_time: override?.new_start_time || schedule.start_time,
+      new_end_time: override?.new_end_time || schedule.end_time,
+      new_room: override?.new_room || schedule.room,
+      reason: override?.reason || '',
     });
     setShowOverrideModal(true);
   };
@@ -387,34 +522,58 @@ export default function DosenAttendance() {
     }
   };
 
-  // ── Status color ──────────────────────────────────────────
   const statusColor = liveStatus.startsWith('✓')
-    ? 'rgba(16,185,129,0.9)'
-    : liveStatus.startsWith('⚠') || liveStatus.startsWith('❌')
-      ? 'rgba(245,158,11,0.9)'
-      : smileDetected
-        ? 'rgba(99,102,241,0.9)'
-        : 'rgba(0,0,0,0.75)';
+    ? 'rgba(16,185,129,0.92)'
+    : liveStatus.startsWith('🛑')
+      ? 'rgba(220,38,38,0.92)'
+      : liveStatus.startsWith('⚠') || liveStatus.startsWith('❌')
+        ? 'rgba(245,158,11,0.92)'
+        : gestureActive
+          ? 'rgba(99,102,241,0.92)'
+          : 'rgba(0,0,0,0.75)';
 
-  // ── Render ────────────────────────────────────────────────
+  const activeTriggerMeta =
+    TRIGGER_OPTIONS.find((t) => t.value === triggerMode) || TRIGGER_OPTIONS[0];
+  const TriggerIcon = activeTriggerMeta.icon;
+
   return (
     <div className="layout">
       <Sidebar />
       <div className="main-content">
-
         {/* Header */}
-        <AnimatedSection delay={0.1}>
-          <div className="mb-8">
-            <h1 className="page-title">Sesi Absensi Kelas</h1>
-            <p className="page-sub">Pilih jadwal → buka sesi → mahasiswa senyum ke kamera untuk absen otomatis</p>
+        <AnimatedSection delay={0.08}>
+          <div className="mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2.5">
+                <h1 className="page-title">Sesi Absensi Kelas</h1>
+                <span className="badge bg-[var(--accent-bg)] text-[var(--accent)] text-[11px]">
+                  FaceAttend V2
+                </span>
+              </div>
+              <p className="page-sub">
+                Multi-face group capture dengan High-Five trigger, Zero-DCE++ low-light, dan MobileNetV3 Anti-Spoofing
+              </p>
+            </div>
+            <button
+              className={clsx(
+                'btn btn-sm border',
+                experimentMode
+                  ? 'btn-accent border-transparent'
+                  : 'btn-ghost border-[var(--border)]'
+              )}
+              onClick={() => setExperimentMode((v) => !v)}
+            >
+              <FlaskConical size={15} />
+              {experimentMode ? `Mode Eksperimen Aktif (${expCount})` : 'Mode Eksperimen (E1–E3)'}
+            </button>
           </div>
         </AnimatedSection>
 
-        {/* Session control */}
-        <AnimatedSection delay={0.2}>
-          <GlassCard className="mb-6 p-5">
+        {/* Session & V2 CV Configuration */}
+        <AnimatedSection delay={0.14}>
+          <GlassCard className="mb-5 p-5 space-y-4">
             <div className="flex flex-col md:flex-row gap-4 items-end justify-between">
-              <div className="w-full md:w-[60%]">
+              <div className="w-full md:w-[58%]">
                 <label className="input-label">Pilih Jadwal Kelas</label>
                 <select
                   className="select-field"
@@ -424,11 +583,13 @@ export default function DosenAttendance() {
                 >
                   <option value="">-- Silakan Pilih Jadwal --</option>
                   {schedules.map((s) => (
-                    <option key={s.id} value={s.id}>{s.label}</option>
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
                   ))}
                 </select>
               </div>
-              <div className="flex gap-3 w-full md:w-auto">
+              <div className="flex flex-wrap gap-2.5 w-full md:w-auto">
                 {!activeSessionId ? (
                   <button
                     className="btn btn-accent w-full md:w-auto"
@@ -441,27 +602,199 @@ export default function DosenAttendance() {
                   <>
                     <button
                       className={clsx('btn', isCameraActive ? 'btn-ghost' : 'btn-primary')}
-                      onClick={() => isCameraActive ? stopCamera() : startCamera(activeSessionId)}
+                      onClick={() =>
+                        isCameraActive ? stopCamera() : startCamera(activeSessionId)
+                      }
                     >
                       <Camera size={16} />
                       {isCameraActive ? 'Jeda Kamera' : 'Mulai Kamera'}
                     </button>
+                    {isCameraActive && (
+                      <button
+                        className="btn btn-accent"
+                        disabled={processing}
+                        onClick={() => {
+                          if (!processingRef.current && !cooldownRef.current) {
+                            processingRef.current = true;
+                            captureAndRecognize(activeSessionId, 0, 'manual');
+                          }
+                        }}
+                      >
+                        <Camera size={16} /> Capture Manual
+                      </button>
+                    )}
                     <button className="btn btn-danger-soft" onClick={handleCloseSession}>
-                      <X size={16} /> Akhiri & Kunci Sesi
+                      <X size={16} /> Akhiri Sesi
                     </button>
                   </>
                 )}
               </div>
             </div>
+
+            {/* V2 Pipeline Controls */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-[var(--border)]">
+              <div>
+                <label className="input-label flex items-center gap-1.5 text-xs">
+                  <Hand size={13} /> Trigger Capture
+                </label>
+                <select
+                  className="select-field text-xs py-2"
+                  value={triggerMode}
+                  onChange={(e) => setTriggerMode(e.target.value)}
+                >
+                  {TRIGGER_OPTIONS.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="input-label flex items-center gap-1.5 text-xs">
+                  <Cpu size={13} /> Model Face Recognition
+                </label>
+                <select
+                  className="select-field text-xs py-2"
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                >
+                  {MODEL_OPTIONS.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="input-label flex items-center gap-1.5 text-xs">
+                  <Sun size={13} /> Low-Light (Zero-DCE++)
+                </label>
+                <select
+                  className="select-field text-xs py-2"
+                  value={lowLightMode}
+                  onChange={(e) => setLowLightMode(e.target.value)}
+                >
+                  <option value="auto">Auto (aktif jika redup)</option>
+                  <option value="on">Selalu Aktif (On)</option>
+                  <option value="off">Nonaktif (Off)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="input-label flex items-center gap-1.5 text-xs">
+                  <ShieldCheck size={13} /> Passive Anti-Spoofing
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setLivenessEnabled((v) => !v)}
+                  className={clsx(
+                    'w-full py-2 px-3 rounded-xl text-xs font-bold border transition flex items-center justify-center gap-2',
+                    livenessEnabled
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                      : 'bg-[var(--surface2)] border-[var(--border)] text-[var(--text-3)]'
+                  )}
+                >
+                  {livenessEnabled ? (
+                    <>
+                      <ShieldCheck size={14} /> MobileNetV3 Aktif
+                    </>
+                  ) : (
+                    <>
+                      <ShieldAlert size={14} /> Anti-Spoof Nonaktif
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Collapsible Experiment Telemetry Controls (E1, E2, E3) */}
+            {experimentMode && (
+              <div className="p-4 rounded-xl bg-[var(--surface2)] border border-[var(--accent)]/30 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
+                    <FlaskConical size={14} /> Panel Eksperimen Proposal (E1 / E2 / E3)
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm border-[var(--border)] text-xs"
+                      onClick={() => handleLogFalseTrigger(true)}
+                    >
+                      <AlertTriangle size={13} /> Catat False Trigger (E1)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm border-[var(--border)] text-xs"
+                      onClick={() => handleLogFalseTrigger(false)}
+                    >
+                      ✓ Catat Non-Trigger Aman (E1)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm text-xs"
+                      onClick={handleExportCsv}
+                    >
+                      <Download size={13} /> Export CSV
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="input-label text-[11px]">Jenis Eksperimen</label>
+                    <select
+                      className="select-field text-xs py-1.5"
+                      value={experimentType}
+                      onChange={(e) => setExperimentType(e.target.value)}
+                    >
+                      <option value="E1_trigger">E1 — Trigger Benchmark</option>
+                      <option value="E2_recognition">E2 — FR & Low-Light</option>
+                      <option value="E3_antispoof">E3 — Anti-Spoofing</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="input-label text-[11px]">Kondisi Pencahayaan</label>
+                    <select
+                      className="select-field text-xs py-1.5"
+                      value={lightingCondition}
+                      onChange={(e) => setLightingCondition(e.target.value)}
+                    >
+                      <option value="normal">Normal (&gt;200 lux)</option>
+                      <option value="dim">Dim (&lt;50 lux)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="input-label text-[11px]">Nilai Lux Meter</label>
+                    <input
+                      type="number"
+                      className="input text-xs py-1.5 bg-[var(--bg)]"
+                      placeholder="Misal: 240 atau 35"
+                      value={luxValue}
+                      onChange={(e) => setLuxValue(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="input-label text-[11px]">Ground Truth Label</label>
+                    <input
+                      type="text"
+                      className="input text-xs py-1.5 bg-[var(--bg)]"
+                      placeholder="bona_fide / print / replay / nama"
+                      value={groundTruthLabel}
+                      onChange={(e) => setGroundTruthLabel(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </GlassCard>
         </AnimatedSection>
 
         {/* Camera + Live Log */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-8">
-
           {/* Camera */}
           <div className="lg:col-span-8">
-            <AnimatedSection delay={0.3}>
+            <AnimatedSection delay={0.2}>
               <GlassCard className="p-0 overflow-hidden border-[var(--border)] relative bg-[#050505]">
                 {loading ? (
                   <div className="empty-state py-32">Menginisialisasi...</div>
@@ -480,35 +813,56 @@ export default function DosenAttendance() {
                         <Webcam
                           ref={webcamRef}
                           screenshotFormat="image/jpeg"
-                          screenshotQuality={0.9}
+                          screenshotQuality={0.92}
                           className="w-full object-cover aspect-video"
-                          videoConstraints={{ facingMode: 'user' }}
+                          videoConstraints={{
+                            facingMode: 'user',
+                            width: { ideal: 1280 },
+                            height: { ideal: 720 },
+                            frameRate: { ideal: 30 },
+                          }}
                           mirrored
                         />
 
                         {/* HUD top-left */}
-                        <div className="absolute top-4 left-4 bg-black/60 backdrop-blur-md rounded-lg px-3 py-1.5 flex items-center gap-2 border border-white/10 z-10">
-                          <div className="w-2 h-2 rounded-full bg-[var(--green)] animate-ping" />
-                          <span className="text-white text-xs font-bold tracking-wider">
-                            SESI #{activeSessionId}
-                          </span>
+                        <div className="absolute top-4 left-4 flex flex-wrap items-center gap-2 z-10">
+                          <div className="bg-black/65 backdrop-blur-md rounded-lg px-3 py-1.5 flex items-center gap-2 border border-white/10">
+                            <div className="w-2 h-2 rounded-full bg-[var(--green)] animate-ping" />
+                            <span className="text-white text-xs font-bold tracking-wider">
+                              SESI #{activeSessionId} • 720p
+                            </span>
+                          </div>
+                          <div className="bg-black/65 backdrop-blur-md rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 border border-white/10">
+                            {selectedModel}
+                          </div>
+                          {livenessEnabled && (
+                            <div className="bg-emerald-600/70 backdrop-blur-md rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-white border border-emerald-400/40 flex items-center gap-1">
+                              <ShieldCheck size={12} /> FAS
+                            </div>
+                          )}
                         </div>
 
-                        {/* Smile indicator top-right */}
-                        <div className={clsx(
-                          'absolute top-4 right-4 px-3 py-1.5 rounded-lg text-xs font-bold border z-10 flex items-center gap-1.5 transition-all duration-200',
-                          smileDetected
-                            ? 'bg-purple-500/80 border-purple-400 text-white'
-                            : 'bg-black/60 border-white/10 text-white/60'
-                        )}>
-                          <Smile size={14} />
-                          {smileDetected ? 'Senyum terdeteksi!' : 'Menunggu senyum...'}
+                        {/* Gesture indicator top-right */}
+                        <div
+                          className={clsx(
+                            'absolute top-4 right-4 px-3 py-1.5 rounded-lg text-xs font-bold border z-10 flex items-center gap-1.5 transition-all duration-150',
+                            gestureActive
+                              ? 'bg-indigo-500/85 border-indigo-300 text-white'
+                              : 'bg-black/65 border-white/10 text-white/75'
+                          )}
+                        >
+                          <TriggerIcon size={14} />
+                          {triggerMode === 'manual'
+                            ? 'Mode Manual'
+                            : gestureActive
+                              ? `${activeTriggerMeta.label} (${gestureStreak}/${CONSECUTIVE_FRAMES_REQUIRED})`
+                              : `Menunggu ${activeTriggerMeta.label}...`}
                         </div>
 
                         {/* Status bar bottom */}
                         {liveStatus && (
                           <div
-                            className="absolute bottom-6 left-1/2 -translate-x-1/2 px-6 py-3 rounded-full text-white text-sm font-bold shadow-2xl backdrop-blur-md z-10 flex items-center gap-2 border border-white/20 whitespace-nowrap transition-all duration-300"
+                            className="absolute bottom-5 left-1/2 -translate-x-1/2 px-5 py-2.5 rounded-full text-white text-sm font-bold shadow-2xl backdrop-blur-md z-10 flex items-center gap-2 border border-white/20 max-w-[92%] truncate transition-all duration-300"
                             style={{ background: statusColor }}
                           >
                             {liveStatus}
@@ -518,9 +872,9 @@ export default function DosenAttendance() {
                         {/* Processing overlay */}
                         {processing && (
                           <div className="absolute inset-0 bg-black/30 flex items-center justify-center z-20">
-                            <div className="bg-black/70 rounded-2xl px-6 py-4 text-white font-bold flex items-center gap-3">
+                            <div className="bg-black/75 rounded-2xl px-6 py-4 text-white font-bold flex items-center gap-3">
                               <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                              Memproses...
+                              Memproses Pipeline V2...
                             </div>
                           </div>
                         )}
@@ -528,7 +882,9 @@ export default function DosenAttendance() {
                     ) : (
                       <div className="flex flex-col items-center text-[var(--text-3)]">
                         <Camera size={48} className="mb-4 opacity-20" />
-                        <p className="text-sm font-medium">Klik "Mulai Kamera" untuk mengaktifkan deteksi senyum.</p>
+                        <p className="text-sm font-medium">
+                          Klik &quot;Mulai Kamera&quot; untuk mengaktifkan {activeTriggerMeta.label}.
+                        </p>
                       </div>
                     )}
                   </div>
@@ -536,30 +892,93 @@ export default function DosenAttendance() {
               </GlassCard>
             </AnimatedSection>
 
-            {/* Instruction box */}
+            {/* Instruction & Telemetry Box */}
             {isCameraActive && (
-              <AnimatedSection delay={0.35}>
-                <div className="mt-3 p-3 rounded-xl bg-[var(--surface2)] border border-[var(--border)] text-sm text-[var(--text-2)] flex items-center gap-3">
-                  <Smile size={18} className="text-purple-400 shrink-0" />
-                  <span>
-                    Minta mahasiswa <b>menghadap kamera</b> dan <b>senyum</b> — sistem akan otomatis capture dan proses absensi.
-                    Cooldown <b>3 detik</b> setelah setiap capture.
-                  </span>
+              <AnimatedSection delay={0.25}>
+                <div className="mt-3 p-3.5 rounded-xl bg-[var(--surface2)] border border-[var(--border)] text-xs text-[var(--text-2)] space-y-2">
+                  <div className="flex items-center gap-2.5">
+                    <TriggerIcon size={16} className="text-indigo-400 shrink-0" />
+                    <span>
+                      <b>{activeTriggerMeta.label}:</b> {activeTriggerMeta.hint} selama{' '}
+                      <b>{CONSECUTIVE_FRAMES_REQUIRED} frame berturut-turut</b> (conf ≥ 0.8).
+                      Sistem memilih <b>frame tertajam dari 3 frame</b> dan mendukung deteksi{' '}
+                      <b>banyak wajah sekaligus (grup)</b>. Cooldown 3 detik.
+                    </span>
+                  </div>
+
+                  {lastCaptureResult?.telemetry && (
+                    <div className="pt-2 border-t border-[var(--border)] flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                        Total: <b>{lastCaptureResult.telemetry.total_backend_ms} ms</b>
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                        Zero-DCE++: <b>{lastCaptureResult.telemetry.enhance_ms} ms</b>
+                        {lastCaptureResult.low_light?.enhanced ? ' (ON)' : ' (OFF)'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                        Detect: <b>{lastCaptureResult.telemetry.detect_ms} ms</b>
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                        FAS: <b>{lastCaptureResult.telemetry.liveness_ms} ms</b>
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                        FR ({lastCaptureResult.model_used}):{' '}
+                        <b>{lastCaptureResult.telemetry.recognition_ms} ms</b>
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                        Luma: <b>{lastCaptureResult.telemetry.mean_luma}</b>
+                      </span>
+                      {lastTriggerMs !== null && (
+                        <span className="px-2 py-0.5 rounded bg-[var(--bg)] border border-[var(--border)]">
+                          Trigger: <b>{lastTriggerMs} ms</b>
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {lastCaptureResult?.faces?.length > 0 && (
+                    <div className="pt-2 border-t border-[var(--border)] flex flex-wrap gap-2">
+                      {lastCaptureResult.faces.map((f, idx) => (
+                        <span
+                          key={idx}
+                          className={clsx(
+                            'px-2.5 py-1 rounded-lg text-[11px] font-semibold border',
+                            !f.is_live
+                              ? 'bg-red-500/15 border-red-500/40 text-red-400'
+                              : f.recognized
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                                : 'bg-amber-500/15 border-amber-500/40 text-amber-400'
+                          )}
+                        >
+                          #{idx + 1}{' '}
+                          {!f.is_live
+                            ? `SPOOF (${f.liveness_score})`
+                            : f.recognized
+                              ? `${f.name} (sim=${f.score}, live=${f.liveness_score})`
+                              : `Unknown (sim=${f.score}, live=${f.liveness_score})`}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </AnimatedSection>
             )}
           </div>
 
           {/* Live Log */}
-          <div className="lg:col-span-4 max-h-[600px] flex flex-col">
-            <AnimatedSection delay={0.4} className="h-full">
+          <div className="lg:col-span-4 max-h-[640px] flex flex-col">
+            <AnimatedSection delay={0.3} className="h-full">
               <GlassCard className="p-0 h-full flex flex-col">
                 <div className="card-header border-b border-[var(--border)] px-5 py-4 flex justify-between items-center bg-[var(--surface2)]">
                   <div className="flex items-center gap-2">
                     <UserCheck size={16} className="text-[var(--accent)]" />
-                    <span className="font-bold text-[var(--text-1)] text-sm uppercase tracking-wide">Live Log</span>
+                    <span className="font-bold text-[var(--text-1)] text-sm uppercase tracking-wide">
+                      Live Log
+                    </span>
                   </div>
-                  <span className="badge bg-[var(--accent-bg)] text-[var(--accent)]">{log.length} Terekam</span>
+                  <span className="badge bg-[var(--accent-bg)] text-[var(--accent)]">
+                    {log.length} Terekam
+                  </span>
                 </div>
                 <div className="flex-1 overflow-y-auto custom-scrollbar bg-[var(--surface)] p-2">
                   {log.length === 0 ? (
@@ -571,23 +990,34 @@ export default function DosenAttendance() {
                       {log.map((entry, i) => (
                         <div
                           key={i}
-                          className="flex items-center gap-3 p-3 rounded-xl bg-[var(--surface2)] border border-[var(--border2)] hover:border-[var(--accent)] transition-colors animate-in fade-in slide-in-from-right-4 duration-300"
+                          className="flex items-center gap-3 p-3 rounded-xl bg-[var(--surface2)] border border-[var(--border2)] hover:border-[var(--accent)] transition-colors"
                         >
                           <div className="w-10 h-10 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-[var(--text-1)] flex items-center justify-center font-bold shadow-inner">
                             {entry.name?.charAt(0).toUpperCase()}
                           </div>
                           <div className="min-w-0 flex-1">
-                            <p className="text-sm font-bold text-[var(--text-1)] truncate">{entry.name}</p>
-                            <p className="text-[11px] font-medium text-[var(--text-3)] uppercase tracking-wider">{entry.nim}</p>
+                            <p className="text-sm font-bold text-[var(--text-1)] truncate">
+                              {entry.name}
+                            </p>
+                            <p className="text-[11px] font-medium text-[var(--text-3)] uppercase tracking-wider">
+                              {entry.nim}
+                              {entry.liveness_score !== undefined
+                                ? ` • live ${(entry.liveness_score * 100).toFixed(0)}%`
+                                : ''}
+                            </p>
                           </div>
                           <div className="text-right shrink-0 flex flex-col items-end gap-1">
-                            <span className={clsx(
-                              'badge py-0.5 px-2 text-[10px]',
-                              entry.status === 'hadir' ? 'badge-green' : 'badge-amber'
-                            )}>
+                            <span
+                              className={clsx(
+                                'badge py-0.5 px-2 text-[10px]',
+                                entry.status === 'hadir' ? 'badge-green' : 'badge-amber'
+                              )}
+                            >
                               {entry.status === 'hadir' ? 'Hadir' : 'Terlambat'}
                             </span>
-                            <span className="text-[10px] font-bold text-[var(--text-3)] font-mono">{entry.time}</span>
+                            <span className="text-[10px] font-bold text-[var(--text-3)] font-mono">
+                              {entry.time}
+                            </span>
                           </div>
                         </div>
                       ))}
@@ -600,7 +1030,7 @@ export default function DosenAttendance() {
         </div>
 
         {/* Schedule Override Table */}
-        <AnimatedSection delay={0.5}>
+        <AnimatedSection delay={0.35}>
           <GlassCard className="p-0 border-[var(--blue-bg)] mb-6">
             <div className="card-header border-b border-[var(--border)] px-6 py-4">
               <span className="card-title">Manajemen Jadwal & Kelas Pengganti</span>
@@ -624,43 +1054,74 @@ export default function DosenAttendance() {
                     {schedules.map((schedule) => (
                       <tr key={schedule.id}>
                         <td className="align-top">
-                          <div className="font-bold text-[var(--text-1)] text-sm">{schedule.course_name}</div>
-                          <div className="text-xs text-[var(--text-3)] uppercase font-semibold mt-1">Reguler</div>
+                          <div className="font-bold text-[var(--text-1)] text-sm">
+                            {schedule.course_name}
+                          </div>
+                          <div className="text-xs text-[var(--text-3)] uppercase font-semibold mt-1">
+                            Reguler
+                          </div>
                         </td>
                         <td className="align-top">
                           <div className="text-sm font-medium text-[var(--text-2)]">
-                            {schedule.day} • {schedule.start_time.slice(0, 5)} - {schedule.end_time.slice(0, 5)}
+                            {schedule.day} • {schedule.start_time.slice(0, 5)} -{' '}
+                            {schedule.end_time.slice(0, 5)}
                           </div>
                           <div className="text-xs text-[var(--text-3)]">R. {schedule.room}</div>
                         </td>
                         <td className="align-top">
                           {!schedule.overrides?.length ? (
-                            <span className="text-[12px] font-medium text-[var(--text-3)]">Tidak ada penggantian</span>
+                            <span className="text-[12px] font-medium text-[var(--text-3)]">
+                              Tidak ada penggantian
+                            </span>
                           ) : (
                             <div className="flex flex-col gap-3">
                               {schedule.overrides.map((ov) => (
-                                <div key={ov.id} className="bg-[var(--surface2)] border border-[var(--border2)] rounded-xl p-3 relative">
+                                <div
+                                  key={ov.id}
+                                  className="bg-[var(--surface2)] border border-[var(--border2)] rounded-xl p-3 relative"
+                                >
                                   <div className="absolute top-3 right-3 flex gap-1">
-                                    <button className="p-1.5 text-[var(--text-3)] hover:text-blue-500 rounded bg-[var(--surface)]" onClick={() => openOverrideModal(schedule, ov)}>
+                                    <button
+                                      className="p-1.5 text-[var(--text-3)] hover:text-blue-500 rounded bg-[var(--surface)]"
+                                      onClick={() => openOverrideModal(schedule, ov)}
+                                    >
                                       <Edit3 size={12} />
                                     </button>
-                                    <button className="p-1.5 text-[var(--text-3)] hover:text-red-500 rounded bg-[var(--surface)]" onClick={() => handleDeleteOverride(ov.id)}>
+                                    <button
+                                      className="p-1.5 text-[var(--text-3)] hover:text-red-500 rounded bg-[var(--surface)]"
+                                      onClick={() => handleDeleteOverride(ov.id)}
+                                    >
                                       <Trash2 size={12} />
                                     </button>
                                   </div>
-                                  <div className="badge badge-amber mb-2 w-max text-[10px]">Dialihkan</div>
-                                  <div className="text-xs font-medium text-[var(--text-1)] leading-relaxed">
-                                    {new Date(ov.replacement_date).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' })}<br />
-                                    {ov.new_start_time.slice(0, 5)} - {ov.new_end_time.slice(0, 5)} • R. {ov.new_room}
+                                  <div className="badge badge-amber mb-2 w-max text-[10px]">
+                                    Dialihkan
                                   </div>
-                                  {ov.reason && <div className="mt-1 text-[11px] text-[var(--text-3)] italic">Ket: {ov.reason}</div>}
+                                  <div className="text-xs font-medium text-[var(--text-1)] leading-relaxed">
+                                    {new Date(ov.replacement_date).toLocaleDateString('id-ID', {
+                                      weekday: 'long',
+                                      day: 'numeric',
+                                      month: 'long',
+                                    })}
+                                    <br />
+                                    {ov.new_start_time.slice(0, 5)} - {ov.new_end_time.slice(0, 5)}{' '}
+                                    • R. {ov.new_room}
+                                  </div>
+                                  {ov.reason && (
+                                    <div className="mt-1 text-[11px] text-[var(--text-3)] italic">
+                                      Ket: {ov.reason}
+                                    </div>
+                                  )}
                                 </div>
                               ))}
                             </div>
                           )}
                         </td>
                         <td className="align-top text-right">
-                          <button className="btn btn-ghost btn-sm border-[var(--border)]" onClick={() => openOverrideModal(schedule)}>
+                          <button
+                            className="btn btn-ghost btn-sm border-[var(--border)]"
+                            onClick={() => openOverrideModal(schedule)}
+                          >
                             <PlusCircle size={14} /> Atur Pengganti
                           </button>
                         </td>
@@ -675,55 +1136,117 @@ export default function DosenAttendance() {
 
         {/* Override Modal */}
         {showOverrideModal && editingSchedule && (
-          <div className="modal-backdrop bg-black/80 backdrop-blur-sm" onClick={(e) => e.target === e.currentTarget && setShowOverrideModal(false)}>
+          <div
+            className="modal-backdrop bg-black/80 backdrop-blur-sm"
+            onClick={(e) => e.target === e.currentTarget && setShowOverrideModal(false)}
+          >
             <AnimatedSection className="w-full max-w-[500px]">
               <GlassCard className="p-8 border border-[var(--border2)]">
                 <div className="flex justify-between items-center mb-6">
                   <h2 className="text-xl font-bold text-[var(--text-1)]">
                     {editingOverrideId ? 'Edit Perubahan Jadwal' : 'Buat Kelas Pengganti'}
                   </h2>
-                  <button onClick={() => setShowOverrideModal(false)} className="text-[var(--text-3)] hover:text-[var(--text-1)]">
+                  <button
+                    onClick={() => setShowOverrideModal(false)}
+                    className="text-[var(--text-3)] hover:text-[var(--text-1)]"
+                  >
                     <X size={20} />
                   </button>
                 </div>
                 <form onSubmit={handleSaveOverride} className="space-y-5">
                   <div className="bg-[var(--surface2)] p-4 rounded-xl border border-[var(--border)]">
-                    <p className="text-xs text-[var(--text-3)] uppercase font-bold tracking-wider mb-1">Mata Kuliah</p>
-                    <p className="text-sm font-semibold text-[var(--text-1)]">{editingSchedule.course_name}</p>
+                    <p className="text-xs text-[var(--text-3)] uppercase font-bold tracking-wider mb-1">
+                      Mata Kuliah
+                    </p>
+                    <p className="text-sm font-semibold text-[var(--text-1)]">
+                      {editingSchedule.course_name}
+                    </p>
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="input-label">Tgl. Asal (Ditiadakan)</label>
-                      <input type="date" className="input bg-[var(--bg)]" value={overrideForm.original_date} onChange={(e) => setOverrideForm({ ...overrideForm, original_date: e.target.value })} required />
+                      <input
+                        type="date"
+                        className="input bg-[var(--bg)]"
+                        value={overrideForm.original_date}
+                        onChange={(e) =>
+                          setOverrideForm({ ...overrideForm, original_date: e.target.value })
+                        }
+                        required
+                      />
                     </div>
                     <div>
                       <label className="input-label">Tgl. Baru (Pengganti)</label>
-                      <input type="date" className="input border-[var(--accent)] bg-[var(--accent-bg)]" value={overrideForm.replacement_date} onChange={(e) => setOverrideForm({ ...overrideForm, replacement_date: e.target.value })} required />
+                      <input
+                        type="date"
+                        className="input border-[var(--accent)] bg-[var(--accent-bg)]"
+                        value={overrideForm.replacement_date}
+                        onChange={(e) =>
+                          setOverrideForm({ ...overrideForm, replacement_date: e.target.value })
+                        }
+                        required
+                      />
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="input-label">Jam Mulai Baru</label>
-                      <input type="time" className="input bg-[var(--bg)]" value={overrideForm.new_start_time} onChange={(e) => setOverrideForm({ ...overrideForm, new_start_time: e.target.value })} required />
+                      <input
+                        type="time"
+                        className="input bg-[var(--bg)]"
+                        value={overrideForm.new_start_time}
+                        onChange={(e) =>
+                          setOverrideForm({ ...overrideForm, new_start_time: e.target.value })
+                        }
+                        required
+                      />
                     </div>
                     <div>
                       <label className="input-label">Jam Selesai Baru</label>
-                      <input type="time" className="input bg-[var(--bg)]" value={overrideForm.new_end_time} onChange={(e) => setOverrideForm({ ...overrideForm, new_end_time: e.target.value })} required />
+                      <input
+                        type="time"
+                        className="input bg-[var(--bg)]"
+                        value={overrideForm.new_end_time}
+                        onChange={(e) =>
+                          setOverrideForm({ ...overrideForm, new_end_time: e.target.value })
+                        }
+                        required
+                      />
                     </div>
                   </div>
                   <div>
                     <label className="input-label">Ruangan Baru</label>
-                    <input type="text" className="input bg-[var(--bg)]" value={overrideForm.new_room} onChange={(e) => setOverrideForm({ ...overrideForm, new_room: e.target.value })} required />
+                    <input
+                      type="text"
+                      className="input bg-[var(--bg)]"
+                      value={overrideForm.new_room}
+                      onChange={(e) =>
+                        setOverrideForm({ ...overrideForm, new_room: e.target.value })
+                      }
+                      required
+                    />
                   </div>
                   <div>
                     <label className="input-label">Alasan (Opsional)</label>
-                    <textarea className="input bg-[var(--bg)] resize-none" value={overrideForm.reason} onChange={(e) => setOverrideForm({ ...overrideForm, reason: e.target.value })} rows={2} placeholder="Misal: Dosen berhalangan dinas..." />
+                    <textarea
+                      className="input bg-[var(--bg)] resize-none"
+                      value={overrideForm.reason}
+                      onChange={(e) =>
+                        setOverrideForm({ ...overrideForm, reason: e.target.value })
+                      }
+                      rows={2}
+                      placeholder="Misal: Dosen berhalangan dinas..."
+                    />
                   </div>
                   <div className="flex gap-3 pt-4">
                     <button type="submit" className="btn btn-accent flex-1 justify-center py-3">
                       {editingOverrideId ? 'Update Jadwal' : 'Simpan & Publikasikan'}
                     </button>
-                    <button type="button" className="btn btn-ghost border-[var(--border)] px-6" onClick={() => setShowOverrideModal(false)}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost border-[var(--border)] px-6"
+                      onClick={() => setShowOverrideModal(false)}
+                    >
                       Batal
                     </button>
                   </div>
@@ -732,7 +1255,6 @@ export default function DosenAttendance() {
             </AnimatedSection>
           </div>
         )}
-
       </div>
     </div>
   );

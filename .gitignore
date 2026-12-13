@@ -30,3 +30,19 @@ ml_model/dataset/
 # Foto profil pengguna (unggahan runtime)
 backend/static/avatars/*
 !backend/static/avatars/.gitkeep
+
+# Local SQLite database
+*.db
+*.sqlite
+*.sqlite3
+
+# Coverage reports
+backend/htmlcov/
+backend/coverage.json
+.coverage
+
+# Downloaded pretrained ONNX / PyTorch weights (auto-downloaded via ml_model/download_models.py)
+ml_model/weights/*.onnx
+ml_model/weights/*.pth
+ml_model/weights/*.pt
+ml_model/results/

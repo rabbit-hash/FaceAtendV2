@@ -91,6 +91,30 @@ def run_light_migration():
             if col_type and col_type != 'text':
                 conn.execute(text("ALTER TABLE students ALTER COLUMN face_embedding TYPE TEXT"))
 
+        # Add face_embeddings (V2 multi-model JSON) column to students if missing
+        face_embs_col = conn.execute(text("""
+            SELECT COUNT(*) FROM information_schema.columns
+            WHERE table_name = 'students'
+              AND column_name = 'face_embeddings'
+        """)).scalar()
+        if not face_embs_col:
+            conn.execute(text("ALTER TABLE students ADD COLUMN face_embeddings TEXT NULL"))
+
+        # Add V2 telemetry columns to attendances if missing
+        for col_name, col_def in [
+            ("model_used", "VARCHAR(32) NULL"),
+            ("confidence_score", "DOUBLE PRECISION NULL"),
+            ("liveness_score", "DOUBLE PRECISION NULL"),
+            ("low_light_enhanced", "BOOLEAN DEFAULT FALSE"),
+        ]:
+            exists = conn.execute(text(f"""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_name = 'attendances'
+                  AND column_name = '{col_name}'
+            """)).scalar()
+            if not exists:
+                conn.execute(text(f"ALTER TABLE attendances ADD COLUMN {col_name} {col_def}"))
+
         # Add UNIQUE constraint on (student_id, session_id) in attendances to prevent duplicates
         uq_exists = conn.execute(text("""
             SELECT COUNT(*) FROM information_schema.table_constraints
@@ -106,7 +130,7 @@ def run_light_migration():
 if "sqlite" not in str(engine.url):
     run_light_migration()
 
-app = FastAPI(title="FaceAttend API", version="2.0.0")
+app = FastAPI(title="FaceAttend V2 API", version="2.0.0")
 
 # CORS - allow React frontend (Vite default 5173, fallback 5174-5176, CRA 3000)
 app.add_middleware(
@@ -122,7 +146,7 @@ _AVATARS = _STATIC_DIR / "avatars"
 _AVATARS.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
-from .routes import attendance, auth, courses, face, schedules, users
+from .routes import attendance, auth, courses, experiments, face, schedules, users
 
 app.include_router(auth.router, prefix="/api/auth", tags=["Auth"])
 app.include_router(users.router, prefix="/api/users", tags=["Users"])
@@ -130,8 +154,19 @@ app.include_router(attendance.router, prefix="/api/attendance", tags=["Attendanc
 app.include_router(face.router, prefix="/api/face", tags=["Face"])
 app.include_router(courses.router, prefix="/api/courses", tags=["Courses"])
 app.include_router(schedules.router, prefix="/api/schedules", tags=["Schedules"])
+app.include_router(experiments.router, prefix="/api/experiments", tags=["Experiments"])
 
 
 @app.get("/")
 def root():
-    return {"message": "FaceAttend API is running!"}
+    return {
+        "message": "FaceAttend V2 API is running!",
+        "version": "2.0.0",
+        "features": [
+            "high_five_gesture_trigger",
+            "multi_face_group_capture",
+            "zero_dce_pp_low_light",
+            "mobilenetv3_passive_anti_spoofing",
+            "multi_model_fr_buffalo_s_edgeface_xs_ghostfacenet_v2",
+        ],
+    }
