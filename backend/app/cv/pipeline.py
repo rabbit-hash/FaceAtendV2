@@ -329,9 +329,11 @@ def process_frame_v2(
     faces_spoof = sum(1 for f in face_results if not f["is_live"])
     faces_rec = sum(1 for f in face_results if f["recognized"])
 
+    img_h, img_w = img.shape[:2]
     return {
         "model_used": reported_model,
         "models_evaluated": list(models_with_candidates),
+        "frame_size": [int(img_w), int(img_h)],
         "faces": face_results,
         "summary": {
             "faces_detected": len(face_results),

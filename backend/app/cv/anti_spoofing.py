@@ -129,7 +129,7 @@ def predict_liveness(
     thr = (
         threshold
         if threshold is not None
-        else float(os.getenv("LIVENESS_THRESHOLD", "0.65"))
+        else float(os.getenv("LIVENESS_THRESHOLD", "0.70"))
     )
 
     session = get_fas_session()

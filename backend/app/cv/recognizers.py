@@ -154,8 +154,10 @@ def detect_and_align_faces(
     min_det_score: float = 0.45,
 ) -> tuple[List[DetectedFace], float]:
     """
-    Detect all faces in a BGR frame and align each to 112x112.
-    Returns (faces_sorted_left_to_right, detect_ms).
+    Detect all faces using SCRFD ONLY (without running Buffalo_S recognition)
+    and align each face to 112x112 via 5-point landmarks.
+    Separating SCRFD detection from recognition guarantees fair, apples-to-apples
+    embedding latency measurement across Buffalo_S, EdgeFace-XS, and GhostFaceNetV2 (RQ2).
     """
     t0 = time.perf_counter()
     app = get_insight_app()
@@ -168,30 +170,46 @@ def detect_and_align_faces(
         scale_back = w / 1280.0
         img = cv2.resize(img, (1280, int(h / scale_back)), interpolation=cv2.INTER_AREA)
 
-    raw_faces = app.get(img) or []
     detected: List[DetectedFace] = []
-    for f in raw_faces:
-        det_score = float(getattr(f, "det_score", 1.0))
-        if det_score < min_det_score:
-            continue
-        bbox = [float(v) * scale_back for v in f.bbox[:4]]
-        kps = getattr(f, "kps", None)
-        kps_orig = (kps * scale_back) if kps is not None else None
-        aligned = _align_face_112(bgr_image, bbox, kps_orig)
-        buffalo_emb = (
-            _l2_normalize(f.embedding)
-            if getattr(f, "embedding", None) is not None
-            else None
-        )
-        detected.append(
-            DetectedFace(
-                bbox=bbox,
-                det_score=det_score,
-                kps=kps_orig,
-                aligned_112=aligned,
-                buffalo_embedding=buffalo_emb,
+    det_model = getattr(app, "det_model", None)
+    if det_model is not None:
+        bboxes, kpss = det_model.detect(img, max_num=0, metric="default")
+        if bboxes is not None and len(bboxes) > 0:
+            for i in range(bboxes.shape[0]):
+                det_score = float(bboxes[i, 4])
+                if det_score < min_det_score:
+                    continue
+                bbox = [float(v) * scale_back for v in bboxes[i, :4]]
+                kps_orig = (kpss[i] * scale_back) if kpss is not None else None
+                aligned = _align_face_112(bgr_image, bbox, kps_orig)
+                detected.append(
+                    DetectedFace(
+                        bbox=bbox,
+                        det_score=det_score,
+                        kps=kps_orig,
+                        aligned_112=aligned,
+                        buffalo_embedding=None,
+                    )
+                )
+    else:
+        raw_faces = app.get(img) or []
+        for f in raw_faces:
+            det_score = float(getattr(f, "det_score", 1.0))
+            if det_score < min_det_score:
+                continue
+            bbox = [float(v) * scale_back for v in f.bbox[:4]]
+            kps = getattr(f, "kps", None)
+            kps_orig = (kps * scale_back) if kps is not None else None
+            aligned = _align_face_112(bgr_image, bbox, kps_orig)
+            detected.append(
+                DetectedFace(
+                    bbox=bbox,
+                    det_score=det_score,
+                    kps=kps_orig,
+                    aligned_112=aligned,
+                    buffalo_embedding=None,
+                )
             )
-        )
 
     # Sort highest detection score first, cap at max_faces, then order left-to-right
     detected.sort(key=lambda d: d.det_score, reverse=True)
@@ -218,13 +236,14 @@ def extract_embedding_for_model(
     t0 = time.perf_counter()
 
     if model_key == "buffalo_s":
-        if cached_buffalo_emb is not None:
-            return cached_buffalo_emb, round((time.perf_counter() - t0) * 1000.0, 2)
         app = get_insight_app()
         rec_model = app.models.get("recognition")
         if rec_model is not None:
             emb = rec_model.get_feat(aligned_112_bgr)
-            return _l2_normalize(emb), round((time.perf_counter() - t0) * 1000.0, 2)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            return _l2_normalize(emb), round(elapsed_ms, 2)
+        if cached_buffalo_emb is not None:
+            return cached_buffalo_emb, round((time.perf_counter() - t0) * 1000.0, 2)
         faces = app.get(aligned_112_bgr)
         if faces and getattr(faces[0], "embedding", None) is not None:
             return _l2_normalize(faces[0].embedding), round((time.perf_counter() - t0) * 1000.0, 2)

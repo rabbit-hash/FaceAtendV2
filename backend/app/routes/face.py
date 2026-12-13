@@ -191,6 +191,7 @@ async def recognize_face(
     telemetry = pipeline_out.get("telemetry") or {}
     low_light = pipeline_out.get("low_light") or {}
     summary = pipeline_out.get("summary") or {}
+    frame_size = pipeline_out.get("frame_size") or [int(frame.shape[1]), int(frame.shape[0])]
 
     # Map student_id -> Student ORM object
     student_by_id = {s.id: s for s in enrolled_students}
@@ -390,6 +391,7 @@ async def recognize_face(
             "score": 0.0,
             "message": "Tidak ada wajah terdeteksi di frame kamera.",
             "model_used": target_model,
+            "frame_size": frame_size,
             "faces": [],
             "recorded": [],
             "summary": summary,
@@ -418,6 +420,7 @@ async def recognize_face(
             "liveness_score": first["liveness_score"],
             "message": msg,
             "model_used": target_model,
+            "frame_size": frame_size,
             "faces": enriched_faces,
             "recorded": recorded_students,
             "already_absent_list": already_absent_students,
@@ -440,6 +443,7 @@ async def recognize_face(
             "liveness_score": first["liveness_score"],
             "message": f"{names_str} sudah terekam di sesi ini",
             "model_used": target_model,
+            "frame_size": frame_size,
             "faces": enriched_faces,
             "recorded": [],
             "already_absent_list": already_absent_students,
@@ -463,6 +467,7 @@ async def recognize_face(
                 "Gunakan wajah asli, bukan foto atau layar."
             ),
             "model_used": target_model,
+            "frame_size": frame_size,
             "faces": enriched_faces,
             "recorded": [],
             "summary": summary,

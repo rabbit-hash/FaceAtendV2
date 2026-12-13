@@ -69,6 +69,8 @@ export default function DosenAttendance() {
   const [lowLightMode, setLowLightMode] = useState('auto'); // auto | on | off
   const [livenessEnabled, setLivenessEnabled] = useState(true);
   const [lastCaptureResult, setLastCaptureResult] = useState(null);
+  const [overlayBoxData, setOverlayBoxData] = useState(null);
+  const overlayTimerRef = useRef(null);
   const [lastTriggerMs, setLastTriggerMs] = useState(null);
 
   // Experiment mode (E1, E2, E3 logging)
@@ -213,6 +215,11 @@ export default function DosenAttendance() {
           clientSharpness: captured.sharpnessScore,
           frameScores: captured.frameScores,
         });
+        if (d.faces && d.faces.length > 0 && d.frame_size?.length === 2) {
+          setOverlayBoxData({ faces: d.faces, frameSize: d.frame_size });
+          if (overlayTimerRef.current) clearTimeout(overlayTimerRef.current);
+          overlayTimerRef.current = setTimeout(() => setOverlayBoxData(null), 4000);
+        }
         if (cfg.experimentMode) setExpCount((c) => c + 1);
 
         if (d.recorded && d.recorded.length > 0) {
@@ -406,6 +413,11 @@ export default function DosenAttendance() {
     setGestureActive(false);
     setGestureStreak(0);
     setLiveStatus('');
+    setOverlayBoxData(null);
+    if (overlayTimerRef.current) {
+      clearTimeout(overlayTimerRef.current);
+      overlayTimerRef.current = null;
+    }
     if (activeLoopStopRef.current) {
       activeLoopStopRef.current();
       activeLoopStopRef.current = null;
@@ -804,6 +816,63 @@ export default function DosenAttendance() {
                           }}
                           mirrored
                         />
+
+                        {/* Multi-Face Bounding Box Overlay (mirrored to match webcam preview) */}
+                        {overlayBoxData?.faces?.length > 0 && overlayBoxData.frameSize && (
+                          <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+                            {overlayBoxData.faces.map((f, idx) => {
+                              const [fw, fh] = overlayBoxData.frameSize;
+                              const [x1, y1, x2, y2] = f.bbox || [0, 0, 0, 0];
+                              if (!fw || !fh || x2 <= x1 || y2 <= y1) return null;
+                              const leftPct = Math.max(0, ((fw - x2) / fw) * 100);
+                              const topPct = Math.max(0, (y1 / fh) * 100);
+                              const widthPct = Math.min(100 - leftPct, ((x2 - x1) / fw) * 100);
+                              const heightPct = Math.min(100 - topPct, ((y2 - y1) / fh) * 100);
+                              const isSpoof = !f.is_live;
+                              const isRecognized = f.is_live && f.recognized;
+                              const borderCls = isSpoof
+                                ? 'border-red-500 bg-red-500/10'
+                                : isRecognized
+                                  ? 'border-emerald-400 bg-emerald-400/10'
+                                  : 'border-amber-400 bg-amber-400/10';
+                              const pillCls = isSpoof
+                                ? 'bg-red-600 text-white'
+                                : isRecognized
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-amber-500 text-slate-950';
+                              const label = isSpoof
+                                ? `SPOOF • ${(f.liveness_score * 100).toFixed(0)}%`
+                                : isRecognized
+                                  ? `✓ ${f.name} • ${(f.score * 100).toFixed(0)}% (LIVE ${(f.liveness_score * 100).toFixed(0)}%)`
+                                  : `Unknown • LIVE ${(f.liveness_score * 100).toFixed(0)}%`;
+
+                              return (
+                                <div
+                                  key={idx}
+                                  className={clsx(
+                                    'absolute rounded-xl border-2 shadow-lg transition-all duration-200',
+                                    borderCls
+                                  )}
+                                  style={{
+                                    left: `${leftPct}%`,
+                                    top: `${topPct}%`,
+                                    width: `${widthPct}%`,
+                                    height: `${heightPct}%`,
+                                  }}
+                                >
+                                  <span
+                                    className={clsx(
+                                      'absolute -top-6 left-0 px-2 py-0.5 rounded-md text-[11px] font-bold whitespace-nowrap shadow-md',
+                                      pillCls
+                                    )}
+                                  >
+                                    {label}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
 
                         {/* HUD top-left */}
                         <div className="absolute top-4 left-4 flex flex-wrap items-center gap-2 z-10">
