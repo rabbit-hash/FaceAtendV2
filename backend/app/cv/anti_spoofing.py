@@ -21,9 +21,10 @@ import numpy as np
 
 _DEFAULT_WEIGHTS_DIR = Path(__file__).resolve().parents[3] / "ml_model" / "weights"
 
-# Official Open Model Zoo anti-spoof-mn3 RGB normalization parameters
-_MEAN_RGB = np.array([151.2405, 119.5950, 107.8395], dtype=np.float32).reshape(1, 1, 3)
-_STD_RGB = np.array([63.0105, 56.4570, 55.0035], dtype=np.float32).reshape(1, 1, 3)
+# Official anti-spoof-mn3.onnx BGR normalization parameters (kprokofi / Open Model Zoo)
+# Model weights expect BGR channel order with mean=[107.8395, 119.5950, 151.2405]
+_MEAN_BGR = np.array([107.8395, 119.5950, 151.2405], dtype=np.float32).reshape(1, 1, 3)
+_STD_BGR = np.array([55.0035, 56.4570, 63.0105], dtype=np.float32).reshape(1, 1, 3)
 
 _fas_session = None
 _fas_lock = threading.Lock()
@@ -128,15 +129,14 @@ def predict_liveness(
     thr = (
         threshold
         if threshold is not None
-        else float(os.getenv("LIVENESS_THRESHOLD", "0.50"))
+        else float(os.getenv("LIVENESS_THRESHOLD", "0.65"))
     )
 
     session = get_fas_session()
-    crop = crop_face_with_context(bgr_image, bbox, scale=1.4)
-    resized = cv2.resize(crop, (128, 128), interpolation=cv2.INTER_LINEAR)
-    rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32)
-    norm = (rgb - _MEAN_RGB) / _STD_RGB
-    tensor = np.transpose(norm, (2, 0, 1))[np.newaxis, ...]  # (1, 3, 128, 128)
+    crop = crop_face_with_context(bgr_image, bbox, scale=1.2)
+    resized = cv2.resize(crop, (128, 128), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    norm = (resized - _MEAN_BGR) / _STD_BGR
+    tensor = np.transpose(norm, (2, 0, 1))[np.newaxis, ...]  # (1, 3, 128, 128) BGR
 
     inp_name = session.get_inputs()[0].name
     out = session.run(None, {inp_name: tensor})[0][0]  # [p_real, p_spoof]
