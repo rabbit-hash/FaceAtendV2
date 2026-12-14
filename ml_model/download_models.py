@@ -41,7 +41,12 @@ MODEL_REGISTRY = {
     "anti_spoof_mn3": {
         "filename": "anti-spoof-mn3.onnx",
         "url": "https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1/anti-spoof-mn3/anti-spoof-mn3.onnx",
-        "description": "MobileNetV3 Passive Face Anti-Spoofing (128x128 -> [live, spoof])",
+        "description": "MobileNetV3 Passive Face Anti-Spoofing (tight 128x128 face crop)",
+    },
+    "minifasnet_v2": {
+        "filename": "minifasnet_v2.onnx",
+        "url": "https://huggingface.co/yakhyo/uniface-weights/resolve/main/minifasnet_v2.onnx",
+        "description": "MiniFASNetV2 Passive Face Anti-Spoofing (2.7x context 80x80 crop)",
     },
     "zero_dce_pp_pth": {
         "filename": "Epoch99.pth",

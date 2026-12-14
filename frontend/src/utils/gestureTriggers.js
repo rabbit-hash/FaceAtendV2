@@ -41,47 +41,77 @@ function loadScript(src) {
 }
 
 let handsInstance = null;
+let handsLoadingPromise = null;
 export async function getMediaPipeHands() {
   if (handsInstance) return handsInstance;
-  if (!window.Hands) {
-    await loadScript(
-      `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_HANDS_VERSION}/hands.js`
-    );
+  if (handsLoadingPromise) return handsLoadingPromise;
+
+  handsLoadingPromise = (async () => {
+    if (!window.Hands) {
+      await loadScript(
+        `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_HANDS_VERSION}/hands.js`
+      );
+    }
+    const hands = new window.Hands({
+      locateFile: (f) =>
+        `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_HANDS_VERSION}/${f}`,
+    });
+    hands.setOptions({
+      maxNumHands: 2,
+      modelComplexity: 1,
+      minDetectionConfidence: TRIGGER_CONFIDENCE_MIN,
+      minTrackingConfidence: TRIGGER_CONFIDENCE_MIN,
+    });
+    if (typeof hands.initialize === 'function') {
+      await hands.initialize();
+    }
+    handsInstance = hands;
+    return hands;
+  })();
+
+  try {
+    return await handsLoadingPromise;
+  } catch (err) {
+    handsLoadingPromise = null;
+    throw err;
   }
-  const hands = new window.Hands({
-    locateFile: (f) =>
-      `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_HANDS_VERSION}/${f}`,
-  });
-  hands.setOptions({
-    maxNumHands: 2,
-    modelComplexity: 1,
-    minDetectionConfidence: TRIGGER_CONFIDENCE_MIN,
-    minTrackingConfidence: TRIGGER_CONFIDENCE_MIN,
-  });
-  handsInstance = hands;
-  return hands;
 }
 
 let faceMeshInstance = null;
+let faceMeshLoadingPromise = null;
 export async function getMediaPipeFaceMesh() {
   if (faceMeshInstance) return faceMeshInstance;
-  if (!window.FaceMesh) {
-    await loadScript(
-      `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@${MEDIAPIPE_FACE_MESH_VERSION}/face_mesh.js`
-    );
+  if (faceMeshLoadingPromise) return faceMeshLoadingPromise;
+
+  faceMeshLoadingPromise = (async () => {
+    if (!window.FaceMesh) {
+      await loadScript(
+        `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@${MEDIAPIPE_FACE_MESH_VERSION}/face_mesh.js`
+      );
+    }
+    const fm = new window.FaceMesh({
+      locateFile: (f) =>
+        `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@${MEDIAPIPE_FACE_MESH_VERSION}/${f}`,
+    });
+    fm.setOptions({
+      maxNumFaces: 5,
+      refineLandmarks: true,
+      minDetectionConfidence: TRIGGER_CONFIDENCE_MIN,
+      minTrackingConfidence: TRIGGER_CONFIDENCE_MIN,
+    });
+    if (typeof fm.initialize === 'function') {
+      await fm.initialize();
+    }
+    faceMeshInstance = fm;
+    return fm;
+  })();
+
+  try {
+    return await faceMeshLoadingPromise;
+  } catch (err) {
+    faceMeshLoadingPromise = null;
+    throw err;
   }
-  const fm = new window.FaceMesh({
-    locateFile: (f) =>
-      `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@${MEDIAPIPE_FACE_MESH_VERSION}/${f}`,
-  });
-  fm.setOptions({
-    maxNumFaces: 5,
-    refineLandmarks: true,
-    minDetectionConfidence: TRIGGER_CONFIDENCE_MIN,
-    minTrackingConfidence: TRIGGER_CONFIDENCE_MIN,
-  });
-  faceMeshInstance = fm;
-  return fm;
 }
 
 // ── Landmark Normalization [21] ─────────────────────────────

@@ -429,24 +429,29 @@ export default function DosenAttendance() {
     }
   }, []);
 
-  const startCamera = useCallback(
-    (sessionId) => {
-      stopCamera();
-      setIsCameraActive(true);
-      setLiveStatus(getIdleStatusText(configRef.current.triggerMode));
-      startTimeoutRef.current = setTimeout(
-        () => startDetectionLoop(sessionId, configRef.current.triggerMode),
-        1200
-      );
-    },
-    [stopCamera, startDetectionLoop, getIdleStatusText]
-  );
+  const startCamera = useCallback(() => {
+    stopCamera();
+    setIsCameraActive(true);
+    setLiveStatus(getIdleStatusText(configRef.current.triggerMode));
+  }, [stopCamera, getIdleStatusText]);
 
-  // Restart gesture detector if user switches trigger mode while camera is live
+  // Single unified effect to start/restart gesture detector without double-init race
   useEffect(() => {
-    if (isCameraActive && activeSessionId) {
+    if (!isCameraActive || !activeSessionId) return;
+    if (startTimeoutRef.current) clearTimeout(startTimeoutRef.current);
+    startTimeoutRef.current = setTimeout(() => {
       startDetectionLoop(activeSessionId, triggerMode);
-    }
+    }, 800);
+    return () => {
+      if (startTimeoutRef.current) {
+        clearTimeout(startTimeoutRef.current);
+        startTimeoutRef.current = null;
+      }
+      if (activeLoopStopRef.current) {
+        activeLoopStopRef.current();
+        activeLoopStopRef.current = null;
+      }
+    };
   }, [triggerMode, isCameraActive, activeSessionId, startDetectionLoop]);
 
   useEffect(() => () => stopCamera(), [stopCamera]);

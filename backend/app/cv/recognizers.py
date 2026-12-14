@@ -272,6 +272,7 @@ def get_weights_availability() -> Dict[str, dict]:
         "edgeface_xs": wdir / "edgeface_xs_gamma_06.onnx",
         "ghostfacenet_v2": wdir / "ghostface_fp32.onnx",
         "anti_spoof_mn3": wdir / "anti-spoof-mn3.onnx",
+        "minifasnet_v2": wdir / "minifasnet_v2.onnx",
         "zero_dce_pp": wdir / "zero_dce_pp.onnx",
     }
     status = {
