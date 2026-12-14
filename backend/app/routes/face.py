@@ -313,38 +313,47 @@ async def recognize_face(
 
         enriched_faces.append(item)
 
-    # ── Optional Experiment Telemetry Logging (E2 / E3) ────
-    # In automatic all-model mode, log 1 paired row per evaluated model (Buffalo_S,
-    # EdgeFace-XS, GhostFaceNetV2) from the exact same capture for within-subject E2!
+    # ── Optional Experiment Telemetry Logging (E1 / E2 / E3) ────
+    # Only E2_recognition expands into 3 paired rows (1 per FR model: Buffalo_S,
+    # EdgeFace-XS, GhostFaceNetV2). E1_trigger and E3_antispoof log strictly 1 row/trial.
     if data.get("log_experiment") or data.get("experiment_type"):
+        exp_type = data.get("experiment_type") or "E2_recognition"
         primary_face = enriched_faces[0] if enriched_faces else {}
         per_model_ms = telemetry.get("per_model_ms") or {}
         evaluated_models = pipeline_out.get("models_evaluated") or [target_model]
-        models_to_log = evaluated_models if is_auto_all and evaluated_models else [target_model]
+        expand_per_model = is_auto_all and exp_type == "E2_recognition" and bool(evaluated_models)
+        models_to_log = evaluated_models if expand_per_model else [target_model]
         base_overhead_ms = (
             float(telemetry.get("enhance_ms") or 0.0)
             + float(telemetry.get("detect_ms") or 0.0)
             + float(telemetry.get("liveness_ms") or 0.0)
         )
 
+        default_false_trigger = (
+            data.get("is_false_trigger")
+            if data.get("is_false_trigger") is not None
+            else (False if exp_type == "E1_trigger" else None)
+        )
+
         for m_key in models_to_log:
             m_rec_ms = (
                 float(per_model_ms.get(m_key, 0.0))
-                if m_key in per_model_ms
+                if expand_per_model and m_key in per_model_ms
                 else float(telemetry.get("recognition_ms") or 0.0)
             )
-            m_total_ms = round(base_overhead_ms + m_rec_ms, 2) if is_auto_all else telemetry.get("total_backend_ms")
-            m_primary = (primary_face.get("per_model") or {}).get(m_key, {})
+            m_total_ms = round(base_overhead_ms + m_rec_ms, 2) if expand_per_model else telemetry.get("total_backend_ms")
+            m_primary = (primary_face.get("per_model") or {}).get(m_key, {}) if expand_per_model else {}
             m_rec_names = []
-            for ef in enriched_faces:
-                pm = (ef.get("per_model") or {}).get(m_key)
-                if pm and pm.get("recognized") and pm.get("student_id") in student_by_id:
-                    m_rec_names.append(student_by_id[pm["student_id"]].name)
-            if not m_rec_names and not is_auto_all:
+            if expand_per_model:
+                for ef in enriched_faces:
+                    pm = (ef.get("per_model") or {}).get(m_key)
+                    if pm and pm.get("recognized") and pm.get("student_id") in student_by_id:
+                        m_rec_names.append(student_by_id[pm["student_id"]].name)
+            else:
                 m_rec_names = [f["name"] for f in enriched_faces if f.get("name")]
 
             exp_log = ExperimentLog(
-                experiment_type=data.get("experiment_type") or "E2_recognition",
+                experiment_type=exp_type,
                 session_id=session_id,
                 group_id=data.get("group_id"),
                 participant_id=data.get("participant_id"),
@@ -363,7 +372,7 @@ async def recognize_face(
                     else get_models_status()["liveness_enabled"]
                 ),
                 trigger_response_ms=data.get("trigger_response_ms"),
-                is_false_trigger=data.get("is_false_trigger"),
+                is_false_trigger=default_false_trigger,
                 enhance_ms=telemetry.get("enhance_ms"),
                 detect_ms=telemetry.get("detect_ms"),
                 liveness_ms=telemetry.get("liveness_ms"),
@@ -372,7 +381,7 @@ async def recognize_face(
                 faces_detected=summary.get("faces_detected", 0),
                 faces_live=summary.get("faces_live", 0),
                 faces_spoof=summary.get("faces_spoof", 0),
-                faces_recognized=len(m_rec_names) if is_auto_all else summary.get("faces_recognized", 0),
+                faces_recognized=len(m_rec_names) if expand_per_model else summary.get("faces_recognized", 0),
                 liveness_score=primary_face.get("liveness_score"),
                 mn3_score=primary_face.get("mn3_score"),
                 minifas_score=primary_face.get("minifas_score"),

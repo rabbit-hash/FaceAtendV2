@@ -395,12 +395,20 @@ def export_e3_csv(db: Session = Depends(get_db), current_user=Depends(require_do
 
 @router.get("/export/lux_log.csv")
 def export_lux_csv(db: Session = Depends(get_db), current_user=Depends(require_dosen)):
+    # Prefer dedicated lux_log entries; fall back to any row carrying lux_value if none recorded separately
     rows = (
         db.query(ExperimentLog)
-        .filter(ExperimentLog.lux_value.isnot(None))
+        .filter(ExperimentLog.experiment_type == "lux_log")
         .order_by(ExperimentLog.id.asc())
         .all()
     )
+    if not rows:
+        rows = (
+            db.query(ExperimentLog)
+            .filter(ExperimentLog.lux_value.isnot(None))
+            .order_by(ExperimentLog.id.asc())
+            .all()
+        )
     return _csv_response(rows, _LUX_FIELDS, "lux_log.csv")
 
 
