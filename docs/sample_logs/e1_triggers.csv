@@ -1,0 +1,3 @@
+id,created_at,session_id,group_id,participant_id,trial_no,trigger_type,lighting_condition,lux_value,is_non_trigger,trigger_response_ms,is_false_trigger
+3,2026-12-14T10:36:38.051743,1,G01,G01_ALL,1,high_five,normal,245.0,False,412.5,False
+4,2026-12-14T10:36:38.073016,1,G01,G01_ALL,2,smile,normal,245.0,True,285.0,True

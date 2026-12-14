@@ -1,0 +1,3 @@
+id,created_at,session_id,group_id,lighting_condition,lux_value,mean_luma,experiment_type
+1,2026-12-14T10:36:35.913264,1,G01,normal,245.0,,lux_log
+2,2026-12-14T10:36:35.927074,1,G01,dim,34.0,,lux_log

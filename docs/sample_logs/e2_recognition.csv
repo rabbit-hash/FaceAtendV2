@@ -1,0 +1,7 @@
+id,created_at,session_id,group_id,participant_id,trial_no,lighting_condition,lux_value,model_name,zero_dce_enabled,enhance_ms,detect_ms,liveness_ms,recognition_ms,total_backend_ms,faces_detected,faces_live,faces_recognized,recognition_score,predicted_label,ground_truth_label,mean_luma,sharpness_score
+5,2026-12-14T10:36:38.241755,1,G01,P01,1,normal,245.0,buffalo_s,False,0.53,20.11,51.85,10.45,82.94,1,1,1,0.5138,Radith Akram,Radith Akram,118.52,1089.82
+6,2026-12-14T10:36:38.241755,1,G01,P01,1,normal,245.0,edgeface_xs,False,0.53,20.11,51.85,36.58,109.07,1,1,1,0.6939,Radith Akram,Radith Akram,118.52,1089.82
+7,2026-12-14T10:36:38.241755,1,G01,P01,1,normal,245.0,ghostfacenet_v2,False,0.53,20.11,51.85,13.96,86.45,1,1,1,0.601,Radith Akram,Radith Akram,118.52,1089.82
+8,2026-12-14T10:36:38.960609,1,G01,P01,2,dim,34.0,buffalo_s,True,419.12,21.99,44.38,0.0,485.49,1,0,0,0.0,,Radith Akram,118.52,1089.82
+9,2026-12-14T10:36:38.960609,1,G01,P01,2,dim,34.0,edgeface_xs,True,419.12,21.99,44.38,0.0,485.49,1,0,0,0.0,,Radith Akram,118.52,1089.82
+10,2026-12-14T10:36:38.960609,1,G01,P01,2,dim,34.0,ghostfacenet_v2,True,419.12,21.99,44.38,0.0,485.49,1,0,0,0.0,,Radith Akram,118.52,1089.82

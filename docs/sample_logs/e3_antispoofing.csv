@@ -1,0 +1,3 @@
+id,created_at,session_id,group_id,participant_id,trial_no,lighting_condition,lux_value,attack_type,ground_truth_label,zero_dce_enabled,liveness_ms,liveness_score,mn3_score,minifas_score,is_live_pred,mean_luma,sharpness_score
+11,2026-12-14T10:36:39.280195,1,G01,P01,1,normal,245.0,bona_fide,bona_fide,False,42.17,0.8372,0.8372,0.9867,True,118.52,1089.82
+12,2026-12-14T10:36:39.555285,1,G01,P01,2,normal,245.0,print,print,False,13.2,0.0091,0.9375,0.0091,False,118.58,1154.55
