@@ -1,12 +1,18 @@
 """
-Experiment Telemetry & Export Route — FaceAttend V2
-===================================================
-Supports classroom quantitative experiments (E1, E2, E3) from Proposal Kelompok 12:
-  POST   /api/experiments/log        -> Log E1 trigger trials (or custom E2/E3 trial)
-  GET    /api/experiments/logs       -> Query experiment logs with filters
-  GET    /api/experiments/summary    -> Live summary stats (Rtime, FTR, Latency, APCER/BPCER/ACER)
-  GET    /api/experiments/export.csv -> Export all experiment logs to CSV for statistical analysis
-  DELETE /api/experiments/logs       -> Clear logs (admin/dosen)
+Experiment Telemetry & Export Route — FaceAttend V2 (Workplan Fase 1)
+=====================================================================
+Supports structured logging & separate CSV/JSON exports matching Workplan
+Deliverables for E1, E2, E3 & Lux Meter:
+  POST   /api/experiments/log                      -> Log E1, E2, E3, or lux_log trial
+  GET    /api/experiments/logs                     -> Query experiment logs with filters
+  GET    /api/experiments/summary                  -> Live summary stats (Rtime, FTR, Linf, APCER/BPCER/ACER)
+  GET    /api/experiments/export/e1_triggers.csv   -> Workplan E1 CSV schema
+  GET    /api/experiments/export/e2_recognition.csv -> Workplan E2 CSV schema
+  GET    /api/experiments/export/e3_antispoofing.csv -> Workplan E3 CSV schema
+  GET    /api/experiments/export/lux_log.csv       -> Workplan Lux meter CSV schema
+  GET    /api/experiments/export.csv               -> Combined CSV (backward compatibility)
+  GET    /api/experiments/export.json              -> Full structured JSON log
+  DELETE /api/experiments/logs                     -> Clear logs (admin/dosen)
 """
 
 from __future__ import annotations
@@ -16,10 +22,10 @@ import io
 import json
 from collections import defaultdict
 from statistics import mean, stdev
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
 from ..auth import require_dosen
@@ -28,6 +34,142 @@ from ..models import ExperimentLog
 
 router = APIRouter()
 
+_ALL_FIELDS = [
+    "id",
+    "created_at",
+    "experiment_type",
+    "session_id",
+    "group_id",
+    "participant_id",
+    "trial_no",
+    "attack_type",
+    "is_non_trigger",
+    "trigger_type",
+    "lighting_condition",
+    "lux_value",
+    "model_name",
+    "zero_dce_enabled",
+    "liveness_enabled",
+    "trigger_response_ms",
+    "is_false_trigger",
+    "enhance_ms",
+    "detect_ms",
+    "liveness_ms",
+    "recognition_ms",
+    "total_backend_ms",
+    "faces_detected",
+    "faces_live",
+    "faces_spoof",
+    "faces_recognized",
+    "liveness_score",
+    "mn3_score",
+    "minifas_score",
+    "is_live_pred",
+    "recognition_score",
+    "predicted_label",
+    "ground_truth_label",
+    "mean_luma",
+    "sharpness_score",
+]
+
+_E1_FIELDS = [
+    "id",
+    "created_at",
+    "session_id",
+    "group_id",
+    "participant_id",
+    "trial_no",
+    "trigger_type",
+    "lighting_condition",
+    "lux_value",
+    "is_non_trigger",
+    "trigger_response_ms",
+    "is_false_trigger",
+]
+
+_E2_FIELDS = [
+    "id",
+    "created_at",
+    "session_id",
+    "group_id",
+    "participant_id",
+    "trial_no",
+    "lighting_condition",
+    "lux_value",
+    "model_name",
+    "zero_dce_enabled",
+    "enhance_ms",
+    "detect_ms",
+    "liveness_ms",
+    "recognition_ms",
+    "total_backend_ms",
+    "faces_detected",
+    "faces_live",
+    "faces_recognized",
+    "recognition_score",
+    "predicted_label",
+    "ground_truth_label",
+    "mean_luma",
+    "sharpness_score",
+]
+
+_E3_FIELDS = [
+    "id",
+    "created_at",
+    "session_id",
+    "group_id",
+    "participant_id",
+    "trial_no",
+    "lighting_condition",
+    "lux_value",
+    "attack_type",
+    "ground_truth_label",
+    "zero_dce_enabled",
+    "liveness_ms",
+    "liveness_score",
+    "mn3_score",
+    "minifas_score",
+    "is_live_pred",
+    "mean_luma",
+    "sharpness_score",
+]
+
+_LUX_FIELDS = [
+    "id",
+    "created_at",
+    "session_id",
+    "group_id",
+    "lighting_condition",
+    "lux_value",
+    "mean_luma",
+    "experiment_type",
+]
+
+
+def _serialize_row(r: ExperimentLog, fields: List[str]) -> dict:
+    return {
+        f: (
+            r.created_at.isoformat()
+            if f == "created_at" and r.created_at
+            else getattr(r, f, None)
+        )
+        for f in fields
+    }
+
+
+def _csv_response(rows: List[ExperimentLog], fields: List[str], filename: str) -> StreamingResponse:
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=fields)
+    writer.writeheader()
+    for r in rows:
+        writer.writerow(_serialize_row(r, fields))
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
 
 @router.post("/log")
 def create_experiment_log(
@@ -35,10 +177,15 @@ def create_experiment_log(
     db: Session = Depends(get_db),
     current_user=Depends(require_dosen),
 ):
-    """Record a trigger (E1) or manual evaluation trial (E2/E3)."""
+    """Record a trigger (E1), recognition (E2), anti-spoof (E3), or lux meter log."""
     log = ExperimentLog(
         experiment_type=data.get("experiment_type") or "E1_trigger",
         session_id=data.get("session_id"),
+        group_id=data.get("group_id"),
+        participant_id=data.get("participant_id"),
+        trial_no=data.get("trial_no"),
+        attack_type=data.get("attack_type"),
+        is_non_trigger=bool(data.get("is_non_trigger", False)),
         trigger_type=data.get("trigger_type"),
         lighting_condition=data.get("lighting_condition"),
         lux_value=data.get("lux_value"),
@@ -57,6 +204,8 @@ def create_experiment_log(
         faces_spoof=int(data.get("faces_spoof") or 0),
         faces_recognized=int(data.get("faces_recognized") or 0),
         liveness_score=data.get("liveness_score"),
+        mn3_score=data.get("mn3_score"),
+        minifas_score=data.get("minifas_score"),
         is_live_pred=data.get("is_live_pred"),
         recognition_score=data.get("recognition_score"),
         predicted_label=data.get("predicted_label"),
@@ -78,6 +227,8 @@ def create_experiment_log(
 @router.get("/logs")
 def list_experiment_logs(
     experiment_type: Optional[str] = Query(default=None),
+    group_id: Optional[str] = Query(default=None),
+    participant_id: Optional[str] = Query(default=None),
     lighting_condition: Optional[str] = Query(default=None),
     model_name: Optional[str] = Query(default=None),
     trigger_type: Optional[str] = Query(default=None),
@@ -88,6 +239,10 @@ def list_experiment_logs(
     q = db.query(ExperimentLog)
     if experiment_type:
         q = q.filter(ExperimentLog.experiment_type == experiment_type)
+    if group_id:
+        q = q.filter(ExperimentLog.group_id == group_id)
+    if participant_id:
+        q = q.filter(ExperimentLog.participant_id == participant_id)
     if lighting_condition:
         q = q.filter(ExperimentLog.lighting_condition == lighting_condition)
     if model_name:
@@ -96,39 +251,7 @@ def list_experiment_logs(
         q = q.filter(ExperimentLog.trigger_type == trigger_type)
 
     rows = q.order_by(ExperimentLog.id.desc()).limit(limit).all()
-    return [
-        {
-            "id": r.id,
-            "experiment_type": r.experiment_type,
-            "session_id": r.session_id,
-            "trigger_type": r.trigger_type,
-            "lighting_condition": r.lighting_condition,
-            "lux_value": r.lux_value,
-            "model_name": r.model_name,
-            "zero_dce_enabled": r.zero_dce_enabled,
-            "liveness_enabled": r.liveness_enabled,
-            "trigger_response_ms": r.trigger_response_ms,
-            "is_false_trigger": r.is_false_trigger,
-            "enhance_ms": r.enhance_ms,
-            "detect_ms": r.detect_ms,
-            "liveness_ms": r.liveness_ms,
-            "recognition_ms": r.recognition_ms,
-            "total_backend_ms": r.total_backend_ms,
-            "faces_detected": r.faces_detected,
-            "faces_live": r.faces_live,
-            "faces_spoof": r.faces_spoof,
-            "faces_recognized": r.faces_recognized,
-            "liveness_score": r.liveness_score,
-            "is_live_pred": r.is_live_pred,
-            "recognition_score": r.recognition_score,
-            "predicted_label": r.predicted_label,
-            "ground_truth_label": r.ground_truth_label,
-            "mean_luma": r.mean_luma,
-            "sharpness_score": r.sharpness_score,
-            "created_at": r.created_at.isoformat() if r.created_at else None,
-        }
-        for r in rows
-    ]
+    return [_serialize_row(r, _ALL_FIELDS) for r in rows]
 
 
 @router.get("/summary")
@@ -139,7 +262,6 @@ def experiment_summary(
     """Aggregate live metrics for RQ1 (Trigger), RQ2/RQ3 (FR + Low-Light), RQ4 (FAS)."""
     rows = db.query(ExperimentLog).all()
 
-    # E1: Trigger stats
     e1_by_trigger = defaultdict(list)
     for r in rows:
         if r.experiment_type == "E1_trigger" and r.trigger_type:
@@ -147,7 +269,7 @@ def experiment_summary(
 
     trigger_summary = {}
     for trig, items in e1_by_trigger.items():
-        rtimes = [i.trigger_response_ms for i in items if i.trigger_response_ms is not None]
+        rtimes = [i.trigger_response_ms for i in items if i.trigger_response_ms is not None and not i.is_non_trigger]
         ftr_flags = [i.is_false_trigger for i in items if i.is_false_trigger is not None]
         trigger_summary[trig] = {
             "trials": len(items),
@@ -160,7 +282,6 @@ def experiment_summary(
             ),
         }
 
-    # E2: Recognition & Latency by model + lighting + zero_dce
     e2_groups = defaultdict(list)
     for r in rows:
         if r.model_name and r.total_backend_ms is not None:
@@ -182,10 +303,20 @@ def experiment_summary(
             "total_faces_recognized": sum(i.faces_recognized or 0 for i in items),
         }
 
-    # E3: Anti-Spoofing (ISO/IEC 30107-3: APCER, BPCER, ACER)
-    fas_by_light = defaultdict(lambda: {"attack_total": 0, "attack_accepted": 0, "bona_total": 0, "bona_rejected": 0})
+    fas_by_light = defaultdict(
+        lambda: {
+            "attack_total": 0,
+            "attack_accepted": 0,
+            "print_total": 0,
+            "print_accepted": 0,
+            "replay_total": 0,
+            "replay_accepted": 0,
+            "bona_total": 0,
+            "bona_rejected": 0,
+        }
+    )
     for r in rows:
-        gt = (r.ground_truth_label or "").lower().strip()
+        gt = (r.attack_type or r.ground_truth_label or "").lower().strip()
         if gt in ("bona_fide", "live", "real", "print", "replay", "attack", "spoof") and r.is_live_pred is not None:
             bucket = fas_by_light[r.lighting_condition or "unknown"]
             if gt in ("bona_fide", "live", "real"):
@@ -196,15 +327,27 @@ def experiment_summary(
                 bucket["attack_total"] += 1
                 if r.is_live_pred:
                     bucket["attack_accepted"] += 1
+                if gt == "print":
+                    bucket["print_total"] += 1
+                    if r.is_live_pred:
+                        bucket["print_accepted"] += 1
+                elif gt == "replay":
+                    bucket["replay_total"] += 1
+                    if r.is_live_pred:
+                        bucket["replay_accepted"] += 1
 
     fas_summary = {}
     for light, b in fas_by_light.items():
         apcer = (b["attack_accepted"] / b["attack_total"]) if b["attack_total"] else None
+        apcer_print = (b["print_accepted"] / b["print_total"]) if b["print_total"] else None
+        apcer_replay = (b["replay_accepted"] / b["replay_total"]) if b["replay_total"] else None
         bpcer = (b["bona_rejected"] / b["bona_total"]) if b["bona_total"] else None
         acer = ((apcer + bpcer) / 2.0) if (apcer is not None and bpcer is not None) else None
         fas_summary[light] = {
             **b,
             "APCER": round(apcer, 4) if apcer is not None else None,
+            "APCER_print": round(apcer_print, 4) if apcer_print is not None else None,
+            "APCER_replay": round(apcer_replay, 4) if apcer_replay is not None else None,
             "BPCER": round(bpcer, 4) if bpcer is not None else None,
             "ACER": round(acer, 4) if acer is not None else None,
         }
@@ -217,62 +360,70 @@ def experiment_summary(
     }
 
 
+@router.get("/export/e1_triggers.csv")
+def export_e1_csv(db: Session = Depends(get_db), current_user=Depends(require_dosen)):
+    rows = (
+        db.query(ExperimentLog)
+        .filter(ExperimentLog.experiment_type == "E1_trigger")
+        .order_by(ExperimentLog.id.asc())
+        .all()
+    )
+    return _csv_response(rows, _E1_FIELDS, "e1_triggers.csv")
+
+
+@router.get("/export/e2_recognition.csv")
+def export_e2_csv(db: Session = Depends(get_db), current_user=Depends(require_dosen)):
+    rows = (
+        db.query(ExperimentLog)
+        .filter(ExperimentLog.experiment_type == "E2_recognition")
+        .order_by(ExperimentLog.id.asc())
+        .all()
+    )
+    return _csv_response(rows, _E2_FIELDS, "e2_recognition.csv")
+
+
+@router.get("/export/e3_antispoofing.csv")
+def export_e3_csv(db: Session = Depends(get_db), current_user=Depends(require_dosen)):
+    rows = (
+        db.query(ExperimentLog)
+        .filter(ExperimentLog.experiment_type == "E3_antispoof")
+        .order_by(ExperimentLog.id.asc())
+        .all()
+    )
+    return _csv_response(rows, _E3_FIELDS, "e3_antispoofing.csv")
+
+
+@router.get("/export/lux_log.csv")
+def export_lux_csv(db: Session = Depends(get_db), current_user=Depends(require_dosen)):
+    rows = (
+        db.query(ExperimentLog)
+        .filter(ExperimentLog.lux_value.isnot(None))
+        .order_by(ExperimentLog.id.asc())
+        .all()
+    )
+    return _csv_response(rows, _LUX_FIELDS, "lux_log.csv")
+
+
 @router.get("/export.csv")
 def export_experiment_csv(
     db: Session = Depends(get_db),
     current_user=Depends(require_dosen),
 ):
-    """Export all experiment logs as CSV for statistical testing (paired t-test / RM-ANOVA)."""
+    """Combined CSV of all experiment logs."""
     rows = db.query(ExperimentLog).order_by(ExperimentLog.id.asc()).all()
-    buf = io.StringIO()
-    fields = [
-        "id",
-        "created_at",
-        "experiment_type",
-        "session_id",
-        "trigger_type",
-        "lighting_condition",
-        "lux_value",
-        "model_name",
-        "zero_dce_enabled",
-        "liveness_enabled",
-        "trigger_response_ms",
-        "is_false_trigger",
-        "enhance_ms",
-        "detect_ms",
-        "liveness_ms",
-        "recognition_ms",
-        "total_backend_ms",
-        "faces_detected",
-        "faces_live",
-        "faces_spoof",
-        "faces_recognized",
-        "liveness_score",
-        "is_live_pred",
-        "recognition_score",
-        "predicted_label",
-        "ground_truth_label",
-        "mean_luma",
-        "sharpness_score",
-    ]
-    writer = csv.DictWriter(buf, fieldnames=fields)
-    writer.writeheader()
-    for r in rows:
-        writer.writerow(
-            {
-                f: (
-                    r.created_at.isoformat()
-                    if f == "created_at" and r.created_at
-                    else getattr(r, f)
-                )
-                for f in fields
-            }
-        )
-    buf.seek(0)
-    return StreamingResponse(
-        iter([buf.getvalue()]),
-        media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=faceattend_v2_experiments.csv"},
+    return _csv_response(rows, _ALL_FIELDS, "faceattend_v2_experiments.csv")
+
+
+@router.get("/export.json")
+def export_experiment_json(
+    db: Session = Depends(get_db),
+    current_user=Depends(require_dosen),
+):
+    """Structured JSON export of all experiment logs (Deliverable Fase 1)."""
+    rows = db.query(ExperimentLog).order_by(ExperimentLog.id.asc()).all()
+    return JSONResponse(
+        content={"total": len(rows), "logs": [_serialize_row(r, _ALL_FIELDS) for r in rows]},
+        headers={"Content-Disposition": "attachment; filename=faceattend_v2_experiments.json"},
     )
 
 

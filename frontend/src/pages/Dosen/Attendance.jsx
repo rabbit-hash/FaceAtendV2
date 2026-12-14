@@ -50,6 +50,9 @@ export default function DosenAttendance() {
   const startTimeoutRef = useRef(null);
   const frameStreakRef = useRef(0);
   const gestureStartTsRef = useRef(null);
+  const cueStartTsRef = useRef(null);
+  const ftrCooldownRef = useRef(false);
+  const ftrHitsRef = useRef(0);
   const activeLoopStopRef = useRef(null);
 
   const [schedules, setSchedules] = useState([]);
@@ -73,13 +76,20 @@ export default function DosenAttendance() {
   const overlayTimerRef = useRef(null);
   const [lastTriggerMs, setLastTriggerMs] = useState(null);
 
-  // Experiment mode (E1, E2, E3 logging)
+  // Experiment mode (E1, E2, E3 logging matching Workplan Fase 1)
   const [experimentMode, setExperimentMode] = useState(false);
   const [experimentType, setExperimentType] = useState('E2_recognition');
+  const [groupId, setGroupId] = useState('G01');
+  const [participantId, setParticipantId] = useState('P01');
+  const [trialNo, setTrialNo] = useState(1);
+  const [attackType, setAttackType] = useState('bona_fide');
   const [lightingCondition, setLightingCondition] = useState('normal');
   const [luxValue, setLuxValue] = useState('');
   const [groundTruthLabel, setGroundTruthLabel] = useState('');
   const [expCount, setExpCount] = useState(0);
+  const [cueTimerActive, setCueTimerActive] = useState(false);
+  const [ftrMonitorActive, setFtrMonitorActive] = useState(false);
+  const [ftrHits, setFtrHits] = useState(0);
 
   // Keep refs synced with state for RAF callbacks
   const configRef = useRef({});
@@ -89,9 +99,15 @@ export default function DosenAttendance() {
     livenessEnabled,
     experimentMode,
     experimentType,
+    groupId,
+    participantId,
+    trialNo,
+    attackType,
     lightingCondition,
     luxValue,
     groundTruthLabel,
+    cueTimerActive,
+    ftrMonitorActive,
   };
 
   // Override modal
@@ -201,10 +217,16 @@ export default function DosenAttendance() {
         if (cfg.experimentMode) {
           payload.log_experiment = true;
           payload.experiment_type = cfg.experimentType;
+          payload.group_id = cfg.groupId;
+          payload.participant_id = cfg.participantId;
+          payload.trial_no = Number(cfg.trialNo) || 1;
+          payload.attack_type = cfg.attackType;
           payload.lighting_condition = cfg.lightingCondition;
           if (cfg.luxValue !== '') payload.lux_value = Number(cfg.luxValue);
           if (cfg.groundTruthLabel.trim()) {
             payload.ground_truth_label = cfg.groundTruthLabel.trim();
+          } else if (cfg.experimentType === 'E3_antispoof') {
+            payload.ground_truth_label = cfg.attackType;
           }
         }
 
@@ -220,7 +242,10 @@ export default function DosenAttendance() {
           if (overlayTimerRef.current) clearTimeout(overlayTimerRef.current);
           overlayTimerRef.current = setTimeout(() => setOverlayBoxData(null), 4000);
         }
-        if (cfg.experimentMode) setExpCount((c) => c + 1);
+        if (cfg.experimentMode) {
+          setExpCount((c) => c + 1);
+          setTrialNo((n) => (Number(n) || 1) + 1);
+        }
 
         if (d.recorded && d.recorded.length > 0) {
           setLiveStatus(`✓ ${d.message}`);
@@ -254,44 +279,89 @@ export default function DosenAttendance() {
     [addLogEntries, getIdleStatusText]
   );
 
-  // ── Log E1 False Trigger trial manually ───────────────────
-  const handleLogFalseTrigger = async (isFalse) => {
+  // ── Log Lux Meter Reading (lux_log.csv) ───────────────────
+  const handleLogLux = async () => {
+    const cfg = configRef.current;
+    if (cfg.luxValue === '') {
+      alert('Isi angka Lux Meter terlebih dahulu');
+      return;
+    }
     try {
-      const cfg = configRef.current;
       await api.post('/api/experiments/log', {
-        experiment_type: 'E1_trigger',
+        experiment_type: 'lux_log',
         session_id: activeSessionId,
-        trigger_type: cfg.triggerMode,
+        group_id: cfg.groupId,
         lighting_condition: cfg.lightingCondition,
-        lux_value: cfg.luxValue !== '' ? Number(cfg.luxValue) : null,
-        trigger_response_ms: lastTriggerMs,
-        is_false_trigger: isFalse,
+        lux_value: Number(cfg.luxValue),
       });
       setExpCount((c) => c + 1);
-      setLiveStatus(
-        isFalse
-          ? '📝 Tercatat: False Trigger (E1)'
-          : '📝 Tercatat: Non-Trigger Benar / No False Fire (E1)'
-      );
+      setLiveStatus(`💡 Lux dicatat: ${cfg.luxValue} lux (${cfg.lightingCondition}, ${cfg.groupId})`);
     } catch (err) {
-      alert(err?.response?.data?.detail || 'Gagal mencatat log E1');
+      alert(err?.response?.data?.detail || 'Gagal mencatat lux meter');
     }
   };
 
-  // ── Export CSV of all experiment logs ─────────────────────
-  const handleExportCsv = async () => {
+  // ── E1 Start Cue Timer (R_time from operator "Mulai!" cue) ─
+  const handleStartCueTimer = () => {
+    cueStartTsRef.current = performance.now();
+    setCueTimerActive(true);
+    setLiveStatus(`⏱ Trial #${trialNo} dimulai — minta peserta lakukan ${activeTriggerMeta.label}!`);
+  };
+
+  // ── E1 Automatic Non-Trigger FTR Counter Mode ─────────────
+  const handleToggleFtrMonitor = async () => {
+    const cfg = configRef.current;
+    if (!ftrMonitorActive) {
+      ftrHitsRef.current = 0;
+      setFtrHits(0);
+      setFtrMonitorActive(true);
+      setLiveStatus('🔴 Uji Non-Trigger FTR aktif (ngobrol/tertawa/melambai) — salah picu dihitung otomatis...');
+      return;
+    }
+
+    // Stop FTR monitor: if 0 false triggers occurred during the trial, record a clean non-trigger pass
+    setFtrMonitorActive(false);
+    if (ftrHitsRef.current === 0) {
+      try {
+        await api.post('/api/experiments/log', {
+          experiment_type: 'E1_trigger',
+          session_id: activeSessionId,
+          group_id: cfg.groupId,
+          participant_id: cfg.participantId,
+          trial_no: Number(cfg.trialNo) || 1,
+          attack_type: 'non_trigger',
+          is_non_trigger: true,
+          trigger_type: cfg.triggerMode,
+          lighting_condition: cfg.lightingCondition,
+          lux_value: cfg.luxValue !== '' ? Number(cfg.luxValue) : null,
+          is_false_trigger: false,
+        });
+        setExpCount((c) => c + 1);
+        setTrialNo((n) => (Number(n) || 1) + 1);
+        setLiveStatus('✓ Non-Trigger Trial selesai: 0 False Trigger tercatat!');
+      } catch (err) {
+        alert(err?.response?.data?.detail || 'Gagal mencatat non-trigger trial');
+      }
+    } else {
+      setTrialNo((n) => (Number(n) || 1) + 1);
+      setLiveStatus(`⚠ Non-Trigger Trial selesai: ${ftrHitsRef.current} False Trigger tercatat otomatis.`);
+    }
+  };
+
+  // ── Export Workplan CSV/JSON files ────────────────────────
+  const handleExportFile = async (endpoint, filename) => {
     try {
-      const res = await api.get('/api/experiments/export.csv', { responseType: 'blob' });
+      const res = await api.get(endpoint, { responseType: 'blob' });
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const link = document.createElement('a');
       link.href = url;
-      link.setAttribute('download', 'faceattend_v2_experiments.csv');
+      link.setAttribute('download', filename);
       document.body.appendChild(link);
       link.click();
       link.remove();
       window.URL.revokeObjectURL(url);
     } catch (err) {
-      alert('Gagal mengunduh CSV eksperimen');
+      alert(`Gagal mengunduh ${filename}`);
     }
   };
 
@@ -327,9 +397,54 @@ export default function DosenAttendance() {
           setGestureActive(true);
 
           if (frameStreakRef.current >= CONSECUTIVE_FRAMES_REQUIRED) {
-            const responseMs = gestureStartTsRef.current
-              ? Number((performance.now() - gestureStartTsRef.current).toFixed(2))
-              : null;
+            const cfg = configRef.current;
+            const nowTs = performance.now();
+
+            // Automatic FTR Non-Trigger Counter Mode: count false activation without capturing attendance
+            if (cfg.experimentMode && cfg.ftrMonitorActive) {
+              if (!ftrCooldownRef.current) {
+                ftrCooldownRef.current = true;
+                ftrHitsRef.current += 1;
+                setFtrHits(ftrHitsRef.current);
+                const rtMs = gestureStartTsRef.current
+                  ? Number((nowTs - gestureStartTsRef.current).toFixed(2))
+                  : null;
+                api
+                  .post('/api/experiments/log', {
+                    experiment_type: 'E1_trigger',
+                    session_id: sessionId,
+                    group_id: cfg.groupId,
+                    participant_id: cfg.participantId,
+                    trial_no: Number(cfg.trialNo) || 1,
+                    attack_type: 'non_trigger',
+                    is_non_trigger: true,
+                    trigger_type: mode,
+                    lighting_condition: cfg.lightingCondition,
+                    lux_value: cfg.luxValue !== '' ? Number(cfg.luxValue) : null,
+                    trigger_response_ms: rtMs,
+                    is_false_trigger: true,
+                  })
+                  .then(() => setExpCount((c) => c + 1))
+                  .catch(console.error);
+                setLiveStatus(`⚠ False Trigger #${ftrHitsRef.current} tercatat otomatis (${mode})`);
+                setTimeout(() => {
+                  ftrCooldownRef.current = false;
+                }, COOLDOWN_MS);
+              }
+              frameStreakRef.current = 0;
+              gestureStartTsRef.current = null;
+              setGestureStreak(0);
+              setGestureActive(false);
+              return;
+            }
+
+            // Compute R_time: prefer full operator cue timer if started, otherwise gesture hold duration
+            const baseTs = cueStartTsRef.current || gestureStartTsRef.current;
+            const responseMs = baseTs ? Number((nowTs - baseTs).toFixed(2)) : null;
+            if (cueStartTsRef.current) {
+              cueStartTsRef.current = null;
+              setCueTimerActive(false);
+            }
             setLastTriggerMs(responseMs);
             processingRef.current = true;
             captureAndRecognize(sessionId, responseMs, mode);
@@ -667,50 +782,123 @@ export default function DosenAttendance() {
               </span>
             </div>
 
-            {/* Collapsible Experiment Telemetry Controls (E1, E2, E3) */}
+            {/* Collapsible Experiment Telemetry Controls (Workplan Fase 1: E1, E2, E3 + Lux) */}
             {experimentMode && (
               <div className="p-4 rounded-xl bg-[var(--surface2)] border border-[var(--accent)]/30 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold uppercase tracking-wider text-[var(--accent)] flex items-center gap-1.5">
-                    <FlaskConical size={14} /> Panel Eksperimen Proposal (E1 / E2 / E3)
+                    <FlaskConical size={14} /> Panel Eksperimen Workplan (E1 / E2 / E3 • {expCount} log)
                   </span>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm border-[var(--border)] text-xs"
-                      onClick={() => handleLogFalseTrigger(true)}
+                      className={clsx(
+                        'btn btn-sm text-xs',
+                        cueTimerActive
+                          ? 'bg-indigo-600 text-white border-transparent animate-pulse'
+                          : 'btn-ghost border-[var(--border)]'
+                      )}
+                      onClick={handleStartCueTimer}
                     >
-                      <AlertTriangle size={13} /> Catat False Trigger (E1)
+                      {cueTimerActive ? '⏱ Menunggu Gestur...' : '▶ Mulai Cue Timer E1'}
+                    </button>
+                    <button
+                      type="button"
+                      className={clsx(
+                        'btn btn-sm text-xs',
+                        ftrMonitorActive
+                          ? 'bg-red-600 text-white border-transparent'
+                          : 'btn-ghost border-[var(--border)]'
+                      )}
+                      onClick={handleToggleFtrMonitor}
+                    >
+                      <AlertTriangle size={13} />
+                      {ftrMonitorActive
+                        ? `⏹ Stop FTR (${ftrHits} False)`
+                        : '🔴 Uji Non-Trigger FTR'}
                     </button>
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm border-[var(--border)] text-xs"
-                      onClick={() => handleLogFalseTrigger(false)}
+                      onClick={handleLogLux}
                     >
-                      ✓ Catat Non-Trigger Aman (E1)
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm text-xs"
-                      onClick={handleExportCsv}
-                    >
-                      <Download size={13} /> Export CSV
+                      💡 Catat Lux
                     </button>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+
+                {/* Row 1: Experiment IDs (Within-Subject G01-G06, P01-P30, Trial #, Attack Type) */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                   <div>
-                    <label className="input-label text-[11px]">Jenis Eksperimen</label>
+                    <label className="input-label text-[11px]">Eksperimen</label>
                     <select
                       className="select-field text-xs py-1.5"
                       value={experimentType}
                       onChange={(e) => setExperimentType(e.target.value)}
                     >
                       <option value="E1_trigger">E1 — Trigger</option>
-                      <option value="E2_recognition">E2 — FR (3 Model) &amp; Low-Light</option>
+                      <option value="E2_recognition">E2 — FR &amp; Low-Light</option>
                       <option value="E3_antispoof">E3 — Anti-Spoofing</option>
                     </select>
                   </div>
+                  <div>
+                    <label className="input-label text-[11px]">Group ID</label>
+                    <select
+                      className="select-field text-xs py-1.5"
+                      value={groupId}
+                      onChange={(e) => setGroupId(e.target.value)}
+                    >
+                      {['G01', 'G02', 'G03', 'G04', 'G05', 'G06'].map((g) => (
+                        <option key={g} value={g}>{g}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="input-label text-[11px]">Participant ID</label>
+                    <input
+                      type="text"
+                      className="input text-xs py-1.5 bg-[var(--bg)]"
+                      placeholder="P01..P30 / G01_ALL"
+                      value={participantId}
+                      onChange={(e) => setParticipantId(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="input-label text-[11px]">Trial #</label>
+                    <input
+                      type="number"
+                      min={1}
+                      className="input text-xs py-1.5 bg-[var(--bg)]"
+                      value={trialNo}
+                      onChange={(e) => setTrialNo(Number(e.target.value) || 1)}
+                    />
+                  </div>
+                  <div>
+                    <label className="input-label text-[11px]">Attack / Tipe (E3)</label>
+                    <select
+                      className="select-field text-xs py-1.5"
+                      value={attackType}
+                      onChange={(e) => setAttackType(e.target.value)}
+                    >
+                      <option value="bona_fide">Bona Fide (Asli)</option>
+                      <option value="print">Print A4 (Spoof)</option>
+                      <option value="replay">Screen Replay (Spoof)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="input-label text-[11px]">Ground Truth</label>
+                    <input
+                      type="text"
+                      className="input text-xs py-1.5 bg-[var(--bg)]"
+                      placeholder="Nama / bona_fide"
+                      value={groundTruthLabel}
+                      onChange={(e) => setGroundTruthLabel(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                {/* Row 2: Trigger, Zero-DCE++, Anti-Spoof, Lighting & Lux */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div>
                     <label className="input-label text-[11px]">Trigger Uji (E1)</label>
                     <select
@@ -753,15 +941,15 @@ export default function DosenAttendance() {
                     </button>
                   </div>
                   <div>
-                    <label className="input-label text-[11px]">Cahaya &amp; Lux</label>
+                    <label className="input-label text-[11px]">Cahaya &amp; Lux Meter</label>
                     <div className="flex gap-1.5">
                       <select
                         className="select-field text-xs py-1.5 w-1/2"
                         value={lightingCondition}
                         onChange={(e) => setLightingCondition(e.target.value)}
                       >
-                        <option value="normal">Normal</option>
-                        <option value="dim">Dim</option>
+                        <option value="normal">Normal (&gt;200)</option>
+                        <option value="dim">Dim (&lt;50)</option>
                       </select>
                       <input
                         type="number"
@@ -772,16 +960,48 @@ export default function DosenAttendance() {
                       />
                     </div>
                   </div>
-                  <div>
-                    <label className="input-label text-[11px]">Ground Truth</label>
-                    <input
-                      type="text"
-                      className="input text-xs py-1.5 bg-[var(--bg)]"
-                      placeholder="bona_fide/print/replay"
-                      value={groundTruthLabel}
-                      onChange={(e) => setGroundTruthLabel(e.target.value)}
-                    />
-                  </div>
+                </div>
+
+                {/* Row 3: Separate Workplan CSV / JSON Exports */}
+                <div className="pt-2 border-t border-[var(--border)] flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-bold text-[var(--text-3)] uppercase tracking-wider mr-1">
+                    Export Log:
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
+                    onClick={() => handleExportFile('/api/experiments/export/e1_triggers.csv', 'e1_triggers.csv')}
+                  >
+                    <Download size={12} /> e1_triggers.csv
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
+                    onClick={() => handleExportFile('/api/experiments/export/e2_recognition.csv', 'e2_recognition.csv')}
+                  >
+                    <Download size={12} /> e2_recognition.csv
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
+                    onClick={() => handleExportFile('/api/experiments/export/e3_antispoofing.csv', 'e3_antispoofing.csv')}
+                  >
+                    <Download size={12} /> e3_antispoofing.csv
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
+                    onClick={() => handleExportFile('/api/experiments/export/lux_log.csv', 'lux_log.csv')}
+                  >
+                    <Download size={12} /> lux_log.csv
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm text-[11px] py-1 px-2.5"
+                    onClick={() => handleExportFile('/api/experiments/export.json', 'faceattend_v2_experiments.json')}
+                  >
+                    <Download size={12} /> JSON Lengkap
+                  </button>
                 </div>
               </div>
             )}

@@ -254,6 +254,8 @@ def process_frame_v2(
             "is_live": fas["is_live"],
             "liveness_score": fas["liveness_score"],
             "spoof_score": fas["spoof_score"],
+            "mn3_score": fas.get("mn3_score"),
+            "minifas_score": fas.get("minifas_score"),
             "student_id": None,
             "score": 0.0,
             "recognized": False,

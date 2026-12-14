@@ -115,6 +115,24 @@ def run_light_migration():
             if not exists:
                 conn.execute(text(f"ALTER TABLE attendances ADD COLUMN {col_name} {col_def}"))
 
+        # Add V2 Fase-1 experiment_logs metadata columns on PostgreSQL if missing
+        for col_name, col_def in [
+            ("group_id", "VARCHAR(16) NULL"),
+            ("participant_id", "VARCHAR(32) NULL"),
+            ("trial_no", "INTEGER NULL"),
+            ("attack_type", "VARCHAR(24) NULL"),
+            ("is_non_trigger", "BOOLEAN DEFAULT FALSE"),
+            ("mn3_score", "DOUBLE PRECISION NULL"),
+            ("minifas_score", "DOUBLE PRECISION NULL"),
+        ]:
+            exists = conn.execute(text(f"""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_name = 'experiment_logs'
+                  AND column_name = '{col_name}'
+            """)).scalar()
+            if not exists:
+                conn.execute(text(f"ALTER TABLE experiment_logs ADD COLUMN {col_name} {col_def}"))
+
         # Add UNIQUE constraint on (student_id, session_id) in attendances to prevent duplicates
         uq_exists = conn.execute(text("""
             SELECT COUNT(*) FROM information_schema.table_constraints
@@ -127,8 +145,32 @@ def run_light_migration():
                 ADD CONSTRAINT uq_attendance_student_session UNIQUE (student_id, session_id)
             """))
 
+
+def run_sqlite_light_migration():
+    """Add newer V2 columns to existing local SQLite databases without losing data."""
+    with engine.begin() as conn:
+        cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(experiment_logs)")).fetchall()
+        }
+        if cols:
+            for col_name, col_def in [
+                ("group_id", "VARCHAR(16)"),
+                ("participant_id", "VARCHAR(32)"),
+                ("trial_no", "INTEGER"),
+                ("attack_type", "VARCHAR(24)"),
+                ("is_non_trigger", "BOOLEAN DEFAULT 0"),
+                ("mn3_score", "FLOAT"),
+                ("minifas_score", "FLOAT"),
+            ]:
+                if col_name not in cols:
+                    conn.execute(text(f"ALTER TABLE experiment_logs ADD COLUMN {col_name} {col_def}"))
+
+
 if "sqlite" not in str(engine.url):
     run_light_migration()
+else:
+    run_sqlite_light_migration()
 
 app = FastAPI(title="FaceAttend V2 API", version="2.0.0")
 

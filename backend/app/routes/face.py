@@ -346,6 +346,11 @@ async def recognize_face(
             exp_log = ExperimentLog(
                 experiment_type=data.get("experiment_type") or "E2_recognition",
                 session_id=session_id,
+                group_id=data.get("group_id"),
+                participant_id=data.get("participant_id"),
+                trial_no=data.get("trial_no"),
+                attack_type=data.get("attack_type"),
+                is_non_trigger=bool(data.get("is_non_trigger", False)),
                 trigger_type=data.get("trigger_type") or "high_five",
                 lighting_condition=data.get("lighting_condition")
                 or ("dim" if low_light.get("is_dim") else "normal"),
@@ -358,6 +363,7 @@ async def recognize_face(
                     else get_models_status()["liveness_enabled"]
                 ),
                 trigger_response_ms=data.get("trigger_response_ms"),
+                is_false_trigger=data.get("is_false_trigger"),
                 enhance_ms=telemetry.get("enhance_ms"),
                 detect_ms=telemetry.get("detect_ms"),
                 liveness_ms=telemetry.get("liveness_ms"),
@@ -368,6 +374,8 @@ async def recognize_face(
                 faces_spoof=summary.get("faces_spoof", 0),
                 faces_recognized=len(m_rec_names) if is_auto_all else summary.get("faces_recognized", 0),
                 liveness_score=primary_face.get("liveness_score"),
+                mn3_score=primary_face.get("mn3_score"),
+                minifas_score=primary_face.get("minifas_score"),
                 is_live_pred=primary_face.get("is_live"),
                 recognition_score=m_primary.get("score", primary_face.get("score")),
                 predicted_label=", ".join(m_rec_names) or None,

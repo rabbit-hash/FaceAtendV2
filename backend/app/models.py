@@ -137,11 +137,17 @@ class Attendance(Base):
 
 
 class ExperimentLog(Base):
-    """Structured telemetry log for FaceAttend V2 classroom experiments (E1, E2, E3)."""
+    """Structured telemetry log for FaceAttend V2 classroom experiments (E1, E2, E3 & Lux)."""
     __tablename__ = "experiment_logs"
     id = Column(Integer, primary_key=True, index=True)
-    experiment_type = Column(String(16), index=True)  # E1_trigger | E2_recognition | E3_antispoof
+    experiment_type = Column(String(24), index=True)  # E1_trigger | E2_recognition | E3_antispoof | lux_log
     session_id = Column(Integer, ForeignKey("attendance_sessions.id"), nullable=True)
+    # Within-subject identifiers (Proposal Table III: G01-G06, P01-P30)
+    group_id = Column(String(16), nullable=True, index=True)
+    participant_id = Column(String(32), nullable=True, index=True)
+    trial_no = Column(Integer, nullable=True)
+    attack_type = Column(String(24), nullable=True)  # bona_fide | print | replay | non_trigger
+    is_non_trigger = Column(Boolean, default=False, nullable=True)
     trigger_type = Column(String(24), nullable=True)  # high_five | thumbs_up | smile | manual
     lighting_condition = Column(String(16), nullable=True)  # normal | dim
     lux_value = Column(Float, nullable=True)
@@ -163,6 +169,8 @@ class ExperimentLog(Base):
     faces_spoof = Column(Integer, default=0)
     faces_recognized = Column(Integer, default=0)
     liveness_score = Column(Float, nullable=True)
+    mn3_score = Column(Float, nullable=True)
+    minifas_score = Column(Float, nullable=True)
     is_live_pred = Column(Boolean, nullable=True)
     recognition_score = Column(Float, nullable=True)
     predicted_label = Column(String(128), nullable=True)

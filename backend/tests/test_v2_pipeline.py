@@ -230,10 +230,12 @@ class TestV2Endpoints:
     def test_experiments_logging_summary_and_csv_export(self, client, dosen_token):
         headers = {"Authorization": f"Bearer {dosen_token}"}
         trials = [
-            {"experiment_type": "E1_trigger", "trigger_type": "high_five", "trigger_response_ms": 180.0, "is_false_trigger": False, "lighting_condition": "normal"},
-            {"experiment_type": "E1_trigger", "trigger_type": "smile", "trigger_response_ms": 320.0, "is_false_trigger": True, "lighting_condition": "normal"},
-            {"experiment_type": "E3_antispoof", "lighting_condition": "dim", "ground_truth_label": "print", "is_live_pred": False, "liveness_score": 0.12},
-            {"experiment_type": "E3_antispoof", "lighting_condition": "dim", "ground_truth_label": "bona_fide", "is_live_pred": True, "liveness_score": 0.91},
+            {"experiment_type": "E1_trigger", "group_id": "G01", "participant_id": "G01_ALL", "trial_no": 1, "trigger_type": "high_five", "trigger_response_ms": 180.0, "is_false_trigger": False, "lighting_condition": "normal", "lux_value": 240.0},
+            {"experiment_type": "E1_trigger", "group_id": "G01", "participant_id": "G01_ALL", "trial_no": 2, "trigger_type": "smile", "is_non_trigger": True, "trigger_response_ms": 320.0, "is_false_trigger": True, "lighting_condition": "normal", "lux_value": 240.0},
+            {"experiment_type": "E2_recognition", "group_id": "G01", "participant_id": "P01", "trial_no": 1, "model_name": "edgeface_xs", "total_backend_ms": 85.0, "recognition_ms": 20.0, "lighting_condition": "dim", "lux_value": 32.0},
+            {"experiment_type": "E3_antispoof", "group_id": "G01", "participant_id": "P01", "trial_no": 1, "lighting_condition": "dim", "lux_value": 32.0, "attack_type": "print", "ground_truth_label": "print", "is_live_pred": False, "liveness_score": 0.12, "mn3_score": 0.12, "minifas_score": 0.15},
+            {"experiment_type": "E3_antispoof", "group_id": "G01", "participant_id": "P01", "trial_no": 2, "lighting_condition": "dim", "lux_value": 32.0, "attack_type": "replay", "ground_truth_label": "replay", "is_live_pred": False, "liveness_score": 0.35},
+            {"experiment_type": "E3_antispoof", "group_id": "G01", "participant_id": "P01", "trial_no": 3, "lighting_condition": "dim", "lux_value": 32.0, "attack_type": "bona_fide", "ground_truth_label": "bona_fide", "is_live_pred": True, "liveness_score": 0.91},
         ]
         for t in trials:
             r = client.post("/api/experiments/log", json=t, headers=headers)
@@ -242,15 +244,28 @@ class TestV2Endpoints:
         summary = client.get("/api/experiments/summary", headers=headers)
         assert summary.status_code == 200
         s = summary.json()
-        assert s["total_logs"] == 4
+        assert s["total_logs"] == 6
         assert s["e1_triggers"]["high_five"]["false_trigger_rate"] == 0.0
         assert s["e1_triggers"]["smile"]["false_trigger_rate"] == 1.0
         assert s["e3_antispoofing"]["dim"]["ACER"] == 0.0
+        assert s["e3_antispoofing"]["dim"]["APCER_print"] == 0.0
+        assert s["e3_antispoofing"]["dim"]["APCER_replay"] == 0.0
 
-        csv_res = client.get("/api/experiments/export.csv", headers=headers)
-        assert csv_res.status_code == 200
-        assert "experiment_type" in csv_res.text
-        assert "high_five" in csv_res.text
+        # Verify all separate Workplan CSV/JSON export endpoints
+        for ep, expected_col in [
+            ("/api/experiments/export/e1_triggers.csv", "is_non_trigger"),
+            ("/api/experiments/export/e2_recognition.csv", "model_name"),
+            ("/api/experiments/export/e3_antispoofing.csv", "attack_type"),
+            ("/api/experiments/export/lux_log.csv", "lux_value"),
+            ("/api/experiments/export.csv", "experiment_type"),
+        ]:
+            res = client.get(ep, headers=headers)
+            assert res.status_code == 200
+            assert expected_col in res.text
+
+        jres = client.get("/api/experiments/export.json", headers=headers)
+        assert jres.status_code == 200
+        assert jres.json()["total"] == 6
 
 
 class TestStatisticalEvaluationSuite:
