@@ -22,9 +22,10 @@ import cv2
 import numpy as np
 
 from .anti_spoofing import predict_liveness
-from .low_light import apply_low_light_stage
+from .low_light import apply_low_light_stage, compute_mean_luma, enhance_with_zero_dce_pp
 from .recognizers import (
     SUPPORTED_MODELS,
+    _align_face_112,
     detect_and_align_faces,
     extract_embedding_for_model,
     get_weights_availability,
@@ -211,11 +212,42 @@ def process_frame_v2(
 
     sharpness = round(compute_sharpness(img), 2)
 
-    # 1. Low-Light Check + Zero-DCE++
+    # 1. Low-Light Check + Zero-DCE++ (global frame check)
     proc_img, ll_info = apply_low_light_stage(img, mode=ll_mode)
 
     # 2. Multi-Face Detection & 112x112 Alignment
     detected_faces, detect_ms = detect_and_align_faces(proc_img, max_faces=max_faces)
+
+    # 2b. Backlight-Aware Auto Enhancement: if global frame looks bright (e.g., window behind head)
+    #     but detected faces themselves are dark (face_luma < 95), run Zero-DCE++ in auto mode.
+    if (ll_mode or "auto").lower().strip() == "auto" and not ll_info.get("enhanced") and detected_faces:
+        h_img, w_img = proc_img.shape[:2]
+        face_lumas = []
+        for df in detected_faces:
+            fx1 = max(0, int(df.bbox[0]))
+            fy1 = max(0, int(df.bbox[1]))
+            fx2 = min(w_img, int(df.bbox[2]))
+            fy2 = min(h_img, int(df.bbox[3]))
+            if fx2 > fx1 and fy2 > fy1:
+                face_lumas.append(compute_mean_luma(proc_img[fy1:fy2, fx1:fx2]))
+        if face_lumas:
+            avg_face_luma = float(np.mean(face_lumas))
+            ll_info["face_luma_before"] = round(avg_face_luma, 2)
+            face_luma_thr = float(os.getenv("BACKLIGHT_FACE_LUMA_THRESHOLD", "95.0"))
+            if avg_face_luma < face_luma_thr:
+                t_bl = time.perf_counter()
+                try:
+                    proc_img = enhance_with_zero_dce_pp(proc_img)
+                    bl_ms = (time.perf_counter() - t_bl) * 1000.0
+                    ll_info["enhanced"] = True
+                    ll_info["backlight_triggered"] = True
+                    ll_info["enhance_ms"] = round(float(ll_info.get("enhance_ms", 0.0)) + bl_ms, 2)
+                    ll_info["mean_luma_after"] = round(compute_mean_luma(proc_img), 2)
+                    # Re-crop aligned 112x112 faces from enhanced image
+                    for df in detected_faces:
+                        df.aligned_112 = _align_face_112(proc_img, df.bbox, df.kps)
+                except Exception as exc:
+                    print(f"[Zero-DCE++] Backlight enhancement fallback: {exc}")
 
     # Build gallery candidates per active model
     candidates_by_model: Dict[str, List[Tuple[int, List[float]]]] = {m: [] for m in active_models}

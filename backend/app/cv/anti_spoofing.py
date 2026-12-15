@@ -182,8 +182,14 @@ def predict_liveness(
     mf_probs = _softmax(mf_logits)
     minifas_live = float(mf_probs[1])
 
-    # Conservative fusion: both tight-face texture AND 2.7x context must confirm live
-    live_prob = min(mn3_live, minifas_live)
+    # Weighted fusion (context 0.65 + tight texture 0.35) with hard-spoof veto:
+    # - Prevents single-branch jitter false rejects under backlight / slight motion
+    # - Immediately vetoes clear print/bezel attacks (minifas < 0.35)
+    fused_prob = 0.65 * minifas_live + 0.35 * mn3_live
+    if minifas_live < 0.35:
+        live_prob = min(fused_prob, minifas_live)
+    else:
+        live_prob = fused_prob
     spoof_prob = 1.0 - live_prob
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
