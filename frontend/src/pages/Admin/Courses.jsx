@@ -240,13 +240,20 @@ export default function AdminCourses() {
         <AnimatePresence>
           {showEnrollmentModal && selectedCourse && (
             <div className="modal-backdrop bg-black/80 backdrop-blur-sm" onClick={e => e.target === e.currentTarget && setShowEnrollmentModal(false)}>
-              <AnimatedSection className="w-full max-w-4xl max-h-[90vh] overflow-y-auto custom-scrollbar flex flex-col">
-                <GlassCard className="p-8 border border-[var(--border2)] flex-1">
-                  <div className="mb-6 flex justify-between items-start">
+              <AnimatedSection className="w-full max-w-4xl my-auto">
+                <GlassCard className="p-6 sm:p-8 border border-[var(--border2)] max-h-[90vh] overflow-y-auto custom-scrollbar">
+                  <div className="mb-5 flex justify-between items-start gap-4">
                     <div>
                       <h2 className="text-xl font-bold text-[var(--text-1)]">KRS Kelas: {selectedCourse.name}</h2>
                       <p className="text-sm text-[var(--text-3)] font-mono">{selectedCourse.code} • Dosen: {selectedCourse.lecturer_name}</p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowEnrollmentModal(false)}
+                      className="btn btn-ghost btn-sm px-2.5 py-1.5 border border-[var(--border)] text-[var(--text-2)] hover:text-[var(--text-1)]"
+                    >
+                      Tutup ✕
+                    </button>
                   </div>
 
                   {/* Toast Notifications for Enrollment Modal */}
@@ -289,18 +296,30 @@ export default function AdminCourses() {
                     {/* ENROLL FORM LAYER */}
                     <div className="lg:col-span-5 flex flex-col gap-4">
                       <div className="bg-[var(--surface2)] p-4 rounded-xl border border-[var(--border2)] flex flex-col h-full">
-                        <div className="flex items-center justify-between mb-3">
+                        <div className="flex items-center justify-between gap-2 mb-3">
                           <label className="input-label font-bold text-[var(--text-1)]">Tugaskan Mahasiswa</label>
-                          {/* Manual Refresh Button */}
-                          {!loadingEnrollment && (
-                            <button 
-                              onClick={retryFetchStudents}
-                              className="btn btn-ghost btn-sm px-2 py-1 text-xs flex items-center gap-1 border border-[var(--border)]"
-                              title="Refresh data mahasiswa"
-                            >
-                              <RefreshCw size={12} /> Refresh
-                            </button>
-                          )}
+                          <div className="flex items-center gap-1.5">
+                            {!loadingEnrollment && availableStudents.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedStudentIds(availableStudents.map((s) => s.id))}
+                                className="btn btn-ghost btn-sm px-2 py-1 text-xs border border-[var(--border)]"
+                                title="Pilih semua mahasiswa yang belum masuk kelas"
+                              >
+                                Pilih Semua
+                              </button>
+                            )}
+                            {!loadingEnrollment && (
+                              <button
+                                type="button"
+                                onClick={retryFetchStudents}
+                                className="btn btn-ghost btn-sm px-2 py-1 text-xs flex items-center gap-1 border border-[var(--border)]"
+                                title="Refresh data mahasiswa"
+                              >
+                                <RefreshCw size={12} /> Refresh
+                              </button>
+                            )}
+                          </div>
                         </div>
                         
                         {loadingEnrollment ? (
@@ -346,7 +365,7 @@ export default function AdminCourses() {
                           <span className="badge text-[10px] bg-[var(--green-bg)] text-[var(--green)] border-none">{enrolledStudents.length} Mahasiswa</span>
                         </div>
                         
-                        <div className="overflow-y-auto custom-scrollbar flex-1 h-[256px]">
+                        <div className="overflow-y-auto custom-scrollbar max-h-[320px]">
                           {enrolledStudents.length === 0 ? (
                             <div className="empty-state h-full flex items-center justify-center">Belum ada peserta</div>
                           ) : (
