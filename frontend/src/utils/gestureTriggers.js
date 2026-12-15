@@ -17,27 +17,92 @@ export const COOLDOWN_MS = 3000;
 const MEDIAPIPE_HANDS_VERSION = '0.4.1646424915';
 const MEDIAPIPE_FACE_MESH_VERSION = '0.4.1633559619';
 
-const loadedScripts = new Set();
+const CDN_BASES = [
+  'https://cdn.jsdelivr.net/npm',
+  'https://unpkg.com',
+];
 
-function loadScript(src) {
-  if (loadedScripts.has(src)) return Promise.resolve();
+/**
+ * Create a hidden same-origin iframe so each MediaPipe legacy solution
+ * (@mediapipe/hands and @mediapipe/face_mesh) gets its own isolated window.Module,
+ * window.createMediapipeSolutionsWasm, and packed-assets globals — preventing the
+ * classic Emscripten collision when switching between Hands and FaceMesh.
+ */
+function createIsolatedMediaPipeRealm(id) {
+  const existing = document.getElementById(id);
+  if (existing) existing.remove();
+
+  const iframe = document.createElement('iframe');
+  iframe.id = id;
+  iframe.style.cssText =
+    'position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none;left:-9999px;top:-9999px;';
+  iframe.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentDocument;
+  doc.open();
+  doc.write('<!doctype html><html><head></head><body></body></html>');
+  doc.close();
+  return { iframe, win: iframe.contentWindow, doc };
+}
+
+function loadScriptInDoc(doc, src) {
   return new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[src="${src}"]`);
-    if (existing) {
-      loadedScripts.add(src);
-      resolve();
-      return;
-    }
-    const s = document.createElement('script');
+    const s = doc.createElement('script');
     s.src = src;
     s.crossOrigin = 'anonymous';
-    s.onload = () => {
-      loadedScripts.add(src);
-      resolve();
-    };
-    s.onerror = reject;
-    document.head.appendChild(s);
+    s.onload = () => resolve();
+    s.onerror = (e) => reject(new Error(`Failed to load ${src}`));
+    doc.head.appendChild(s);
   });
+}
+
+async function loadMediaPipePackageInRealm(doc, pkgPath, entryFile) {
+  let lastErr = null;
+  for (const base of CDN_BASES) {
+    const pkgBase = `${base}/${pkgPath}`;
+    try {
+      await loadScriptInDoc(doc, `${pkgBase}/${entryFile}`);
+      return pkgBase;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error(`Could not load ${pkgPath}/${entryFile}`);
+}
+
+function wrapIsolatedDetector(instance, doc, maxWidth = 640) {
+  const canvas = doc.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  let inFlight = false;
+
+  return {
+    onResults(cb) {
+      instance.onResults(cb);
+    },
+    async send({ image }) {
+      if (!image || inFlight) return;
+      const vw = image.videoWidth || image.width || 640;
+      const vh = image.videoHeight || image.height || 360;
+      if (vw === 0 || vh === 0) return;
+
+      const scale = Math.min(1, maxWidth / vw);
+      const cw = Math.round(vw * scale);
+      const ch = Math.round(vh * scale);
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+      }
+
+      inFlight = true;
+      try {
+        ctx.drawImage(image, 0, 0, cw, ch);
+        await instance.send({ image: canvas });
+      } finally {
+        inFlight = false;
+      }
+    },
+  };
 }
 
 let handsInstance = null;
@@ -47,14 +112,14 @@ export async function getMediaPipeHands() {
   if (handsLoadingPromise) return handsLoadingPromise;
 
   handsLoadingPromise = (async () => {
-    if (!window.Hands) {
-      await loadScript(
-        `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_HANDS_VERSION}/hands.js`
-      );
-    }
-    const hands = new window.Hands({
-      locateFile: (f) =>
-        `https://cdn.jsdelivr.net/npm/@mediapipe/hands@${MEDIAPIPE_HANDS_VERSION}/${f}`,
+    const { win, doc } = createIsolatedMediaPipeRealm('mp-hands-realm');
+    const pkgBase = await loadMediaPipePackageInRealm(
+      doc,
+      `@mediapipe/hands@${MEDIAPIPE_HANDS_VERSION}`,
+      'hands.js'
+    );
+    const hands = new win.Hands({
+      locateFile: (f) => `${pkgBase}/${f}`,
     });
     hands.setOptions({
       maxNumHands: 2,
@@ -65,8 +130,8 @@ export async function getMediaPipeHands() {
     if (typeof hands.initialize === 'function') {
       await hands.initialize();
     }
-    handsInstance = hands;
-    return hands;
+    handsInstance = wrapIsolatedDetector(hands, doc, 640);
+    return handsInstance;
   })();
 
   try {
@@ -84,26 +149,26 @@ export async function getMediaPipeFaceMesh() {
   if (faceMeshLoadingPromise) return faceMeshLoadingPromise;
 
   faceMeshLoadingPromise = (async () => {
-    if (!window.FaceMesh) {
-      await loadScript(
-        `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@${MEDIAPIPE_FACE_MESH_VERSION}/face_mesh.js`
-      );
-    }
-    const fm = new window.FaceMesh({
-      locateFile: (f) =>
-        `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@${MEDIAPIPE_FACE_MESH_VERSION}/${f}`,
+    const { win, doc } = createIsolatedMediaPipeRealm('mp-facemesh-realm');
+    const pkgBase = await loadMediaPipePackageInRealm(
+      doc,
+      `@mediapipe/face_mesh@${MEDIAPIPE_FACE_MESH_VERSION}`,
+      'face_mesh.js'
+    );
+    const fm = new win.FaceMesh({
+      locateFile: (f) => `${pkgBase}/${f}`,
     });
     fm.setOptions({
       maxNumFaces: 5,
-      refineLandmarks: true,
+      refineLandmarks: false,
       minDetectionConfidence: TRIGGER_CONFIDENCE_MIN,
       minTrackingConfidence: TRIGGER_CONFIDENCE_MIN,
     });
     if (typeof fm.initialize === 'function') {
       await fm.initialize();
     }
-    faceMeshInstance = fm;
-    return fm;
+    faceMeshInstance = wrapIsolatedDetector(fm, doc, 640);
+    return faceMeshInstance;
   })();
 
   try {
@@ -216,15 +281,25 @@ export function isSmilePose(multiFaceLandmarks) {
     const eyeR = lm[263];
     if (!top || !bottom || !left || !right || !eyeL || !eyeR) continue;
 
-    const faceWidth = Math.abs(eyeR.x - eyeL.x);
-    if (faceWidth < 0.06) continue;
+    const faceWidth = Math.hypot(eyeR.x - eyeL.x, eyeR.y - eyeL.y);
+    if (faceWidth < 0.03) continue;
 
-    const mouthWidth = Math.abs(right.x - left.x);
-    const mouthHeight = Math.abs(bottom.y - top.y);
+    const mouthWidth = Math.hypot(right.x - left.x, right.y - left.y);
+    const mouthHeight = Math.hypot(bottom.x - top.x, bottom.y - top.y);
     const smileRatio = mouthWidth / faceWidth;
     const mar = mouthHeight / (mouthWidth + 1e-6);
 
-    if (smileRatio > 0.62 || mar > 0.35 || (smileRatio > 0.56 && mar > 0.20)) {
+    // Lip corner upward lift relative to lip center (detects natural closed-mouth smiles)
+    const lipCenterY = (top.y + bottom.y) * 0.5;
+    const cornersAvgY = (left.y + right.y) * 0.5;
+    const cornerLift = (lipCenterY - cornersAvgY) / faceWidth;
+
+    if (
+      smileRatio > 0.60 ||
+      mar > 0.34 ||
+      (smileRatio > 0.55 && mar > 0.18) ||
+      (smileRatio > 0.56 && cornerLift > 0.025)
+    ) {
       return true;
     }
   }
