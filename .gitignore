@@ -46,3 +46,6 @@ ml_model/weights/*.onnx
 ml_model/weights/*.pth
 ml_model/weights/*.pt
 ml_model/results/
+
+# Local runtime CSV/JSON experiment exports
+exports/

@@ -21,6 +21,7 @@ import csv
 import io
 import json
 from collections import defaultdict
+from pathlib import Path
 from statistics import mean, stdev
 from typing import List, Optional
 
@@ -33,6 +34,9 @@ from ..database import get_db
 from ..models import ExperimentLog
 
 router = APIRouter()
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+_EXPORTS_DIR = _PROJECT_ROOT / "exports"
 
 _ALL_FIELDS = [
     "id",
@@ -163,12 +167,40 @@ def _csv_response(rows: List[ExperimentLog], fields: List[str], filename: str) -
     writer.writeheader()
     for r in rows:
         writer.writerow(_serialize_row(r, fields))
-    buf.seek(0)
+    csv_text = buf.getvalue()
+
+    # Also persist a local copy inside workspace/exports/ for quick access
+    try:
+        _EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        (_EXPORTS_DIR / filename).write_text(csv_text, encoding="utf-8")
+    except Exception:
+        pass
+
     return StreamingResponse(
-        iter([buf.getvalue()]),
+        iter([csv_text]),
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
+
+
+def _apply_export_filters(q, trial_no: Optional[int], group_id: Optional[str]):
+    if trial_no is not None:
+        q = q.filter(ExperimentLog.trial_no == trial_no)
+    if group_id:
+        q = q.filter(ExperimentLog.group_id == group_id)
+    return q
+
+
+def _build_export_filename(base: str, ext: str, trial_no: Optional[int], group_id: Optional[str]) -> str:
+    prefix_parts = []
+    if trial_no is not None:
+        prefix_parts.append(f"trials{trial_no}")
+    if group_id:
+        prefix_parts.append(group_id)
+    if prefix_parts:
+        prefix = "_".join(prefix_parts)
+        return f"{prefix}_{base}.{ext}" if base else f"{prefix}.{ext}"
+    return f"{base}.{ext}" if base else f"faceattend_v2_experiments.{ext}"
 
 
 @router.post("/log")
@@ -361,77 +393,101 @@ def experiment_summary(
 
 
 @router.get("/export/e1_triggers.csv")
-def export_e1_csv(db: Session = Depends(get_db), current_user=Depends(require_dosen)):
-    rows = (
-        db.query(ExperimentLog)
-        .filter(ExperimentLog.experiment_type == "E1_trigger")
-        .order_by(ExperimentLog.id.asc())
-        .all()
-    )
-    return _csv_response(rows, _E1_FIELDS, "e1_triggers.csv")
+def export_e1_csv(
+    trial_no: Optional[int] = Query(default=None),
+    group_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user=Depends(require_dosen),
+):
+    q = db.query(ExperimentLog).filter(ExperimentLog.experiment_type == "E1_trigger")
+    q = _apply_export_filters(q, trial_no, group_id)
+    rows = q.order_by(ExperimentLog.id.asc()).all()
+    fname = _build_export_filename("e1_triggers", "csv", trial_no, group_id)
+    return _csv_response(rows, _E1_FIELDS, fname)
 
 
 @router.get("/export/e2_recognition.csv")
-def export_e2_csv(db: Session = Depends(get_db), current_user=Depends(require_dosen)):
-    rows = (
-        db.query(ExperimentLog)
-        .filter(ExperimentLog.experiment_type == "E2_recognition")
-        .order_by(ExperimentLog.id.asc())
-        .all()
-    )
-    return _csv_response(rows, _E2_FIELDS, "e2_recognition.csv")
+def export_e2_csv(
+    trial_no: Optional[int] = Query(default=None),
+    group_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user=Depends(require_dosen),
+):
+    q = db.query(ExperimentLog).filter(ExperimentLog.experiment_type == "E2_recognition")
+    q = _apply_export_filters(q, trial_no, group_id)
+    rows = q.order_by(ExperimentLog.id.asc()).all()
+    fname = _build_export_filename("e2_recognition", "csv", trial_no, group_id)
+    return _csv_response(rows, _E2_FIELDS, fname)
 
 
 @router.get("/export/e3_antispoofing.csv")
-def export_e3_csv(db: Session = Depends(get_db), current_user=Depends(require_dosen)):
-    rows = (
-        db.query(ExperimentLog)
-        .filter(ExperimentLog.experiment_type == "E3_antispoof")
-        .order_by(ExperimentLog.id.asc())
-        .all()
-    )
-    return _csv_response(rows, _E3_FIELDS, "e3_antispoofing.csv")
+def export_e3_csv(
+    trial_no: Optional[int] = Query(default=None),
+    group_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user=Depends(require_dosen),
+):
+    q = db.query(ExperimentLog).filter(ExperimentLog.experiment_type == "E3_antispoof")
+    q = _apply_export_filters(q, trial_no, group_id)
+    rows = q.order_by(ExperimentLog.id.asc()).all()
+    fname = _build_export_filename("e3_antispoofing", "csv", trial_no, group_id)
+    return _csv_response(rows, _E3_FIELDS, fname)
 
 
 @router.get("/export/lux_log.csv")
-def export_lux_csv(db: Session = Depends(get_db), current_user=Depends(require_dosen)):
+def export_lux_csv(
+    trial_no: Optional[int] = Query(default=None),
+    group_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user=Depends(require_dosen),
+):
     # Prefer dedicated lux_log entries; fall back to any row carrying lux_value if none recorded separately
-    rows = (
-        db.query(ExperimentLog)
-        .filter(ExperimentLog.experiment_type == "lux_log")
-        .order_by(ExperimentLog.id.asc())
-        .all()
-    )
+    q = db.query(ExperimentLog).filter(ExperimentLog.experiment_type == "lux_log")
+    if group_id:
+        q = q.filter(ExperimentLog.group_id == group_id)
+    rows = q.order_by(ExperimentLog.id.asc()).all()
     if not rows:
-        rows = (
-            db.query(ExperimentLog)
-            .filter(ExperimentLog.lux_value.isnot(None))
-            .order_by(ExperimentLog.id.asc())
-            .all()
-        )
-    return _csv_response(rows, _LUX_FIELDS, "lux_log.csv")
+        q2 = db.query(ExperimentLog).filter(ExperimentLog.lux_value.isnot(None))
+        q2 = _apply_export_filters(q2, trial_no, group_id)
+        rows = q2.order_by(ExperimentLog.id.asc()).all()
+    fname = _build_export_filename("lux_log", "csv", trial_no, group_id)
+    return _csv_response(rows, _LUX_FIELDS, fname)
 
 
 @router.get("/export.csv")
 def export_experiment_csv(
+    trial_no: Optional[int] = Query(default=None),
+    group_id: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     current_user=Depends(require_dosen),
 ):
-    """Combined CSV of all experiment logs."""
-    rows = db.query(ExperimentLog).order_by(ExperimentLog.id.asc()).all()
-    return _csv_response(rows, _ALL_FIELDS, "faceattend_v2_experiments.csv")
+    """Combined CSV of experiment logs (optionally filtered by trial_no & group_id, e.g. trials1.csv)."""
+    q = _apply_export_filters(db.query(ExperimentLog), trial_no, group_id)
+    rows = q.order_by(ExperimentLog.id.asc()).all()
+    fname = _build_export_filename("", "csv", trial_no, group_id)
+    return _csv_response(rows, _ALL_FIELDS, fname)
 
 
 @router.get("/export.json")
 def export_experiment_json(
+    trial_no: Optional[int] = Query(default=None),
+    group_id: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     current_user=Depends(require_dosen),
 ):
-    """Structured JSON export of all experiment logs (Deliverable Fase 1)."""
-    rows = db.query(ExperimentLog).order_by(ExperimentLog.id.asc()).all()
+    """Structured JSON export of experiment logs (Deliverable Fase 1)."""
+    q = _apply_export_filters(db.query(ExperimentLog), trial_no, group_id)
+    rows = q.order_by(ExperimentLog.id.asc()).all()
+    fname = _build_export_filename("", "json", trial_no, group_id)
+    payload = {"total": len(rows), "logs": [_serialize_row(r, _ALL_FIELDS) for r in rows]}
+    try:
+        _EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        (_EXPORTS_DIR / fname).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
     return JSONResponse(
-        content={"total": len(rows), "logs": [_serialize_row(r, _ALL_FIELDS) for r in rows]},
-        headers={"Content-Disposition": "attachment; filename=faceattend_v2_experiments.json"},
+        content=payload,
+        headers={"Content-Disposition": f"attachment; filename={fname}"},
     )
 
 

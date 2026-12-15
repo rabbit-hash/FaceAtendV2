@@ -90,6 +90,7 @@ export default function DosenAttendance() {
   const [cueTimerActive, setCueTimerActive] = useState(false);
   const [ftrMonitorActive, setFtrMonitorActive] = useState(false);
   const [ftrHits, setFtrHits] = useState(0);
+  const [exportOnlyCurrentTrial, setExportOnlyCurrentTrial] = useState(true);
 
   // Keep refs synced with state for RAF callbacks
   const configRef = useRef({});
@@ -346,9 +347,19 @@ export default function DosenAttendance() {
   };
 
   // ── Export Workplan CSV/JSON files ────────────────────────
-  const handleExportFile = async (endpoint, filename) => {
+  const handleExportFile = async (endpoint, baseName, ext = 'csv') => {
+    const activeTrial = Number(trialNo) || 1;
+    const params = {};
+    let filename = baseName ? `${baseName}.${ext}` : `faceattend_v2_experiments.${ext}`;
+    if (exportOnlyCurrentTrial) {
+      params.trial_no = activeTrial;
+      params.group_id = groupId;
+      filename = baseName
+        ? `trials${activeTrial}_${groupId}_${baseName}.${ext}`
+        : `trials${activeTrial}_${groupId}.${ext}`;
+    }
     try {
-      const res = await api.get(endpoint, { responseType: 'blob' });
+      const res = await api.get(endpoint, { params, responseType: 'blob' });
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const link = document.createElement('a');
       link.href = url;
@@ -357,6 +368,7 @@ export default function DosenAttendance() {
       link.click();
       link.remove();
       window.URL.revokeObjectURL(url);
+      setLiveStatus(`✓ CSV diekspor: ${filename} (tersimpan di Downloads & folder exports/)`);
     } catch (err) {
       alert(`Gagal mengunduh ${filename}`);
     }
@@ -969,38 +981,66 @@ export default function DosenAttendance() {
                   </span>
                   <button
                     type="button"
-                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
-                    onClick={() => handleExportFile('/api/experiments/export/e1_triggers.csv', 'e1_triggers.csv')}
+                    className={clsx(
+                      'btn btn-sm text-[11px] py-1 px-2.5 border',
+                      exportOnlyCurrentTrial
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400 font-bold'
+                        : 'btn-ghost border-[var(--border)] text-[var(--text-2)]'
+                    )}
+                    onClick={() => setExportOnlyCurrentTrial((v) => !v)}
+                    title="Klik untuk ganti antara export khusus Trial saat ini atau Semua Log"
                   >
-                    <Download size={12} /> e1_triggers.csv
+                    {exportOnlyCurrentTrial
+                      ? `Mode: trials${Number(trialNo) || 1} (${groupId})`
+                      : 'Mode: Semua Log'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm text-[11px] py-1 px-2.5"
+                    onClick={() => handleExportFile('/api/experiments/export.csv', '', 'csv')}
+                  >
+                    <Download size={12} />{' '}
+                    {exportOnlyCurrentTrial
+                      ? `trials${Number(trialNo) || 1}_${groupId}.csv`
+                      : 'semua_log.csv'}
                   </button>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
-                    onClick={() => handleExportFile('/api/experiments/export/e2_recognition.csv', 'e2_recognition.csv')}
+                    onClick={() => handleExportFile('/api/experiments/export/e1_triggers.csv', 'e1_triggers', 'csv')}
                   >
-                    <Download size={12} /> e2_recognition.csv
+                    <Download size={12} />{' '}
+                    {exportOnlyCurrentTrial ? `trials${Number(trialNo) || 1}_e1.csv` : 'e1_triggers.csv'}
                   </button>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
-                    onClick={() => handleExportFile('/api/experiments/export/e3_antispoofing.csv', 'e3_antispoofing.csv')}
+                    onClick={() => handleExportFile('/api/experiments/export/e2_recognition.csv', 'e2_recognition', 'csv')}
                   >
-                    <Download size={12} /> e3_antispoofing.csv
+                    <Download size={12} />{' '}
+                    {exportOnlyCurrentTrial ? `trials${Number(trialNo) || 1}_e2.csv` : 'e2_recognition.csv'}
                   </button>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
-                    onClick={() => handleExportFile('/api/experiments/export/lux_log.csv', 'lux_log.csv')}
+                    onClick={() => handleExportFile('/api/experiments/export/e3_antispoofing.csv', 'e3_antispoofing', 'csv')}
+                  >
+                    <Download size={12} />{' '}
+                    {exportOnlyCurrentTrial ? `trials${Number(trialNo) || 1}_e3.csv` : 'e3_antispoofing.csv'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
+                    onClick={() => handleExportFile('/api/experiments/export/lux_log.csv', 'lux_log', 'csv')}
                   >
                     <Download size={12} /> lux_log.csv
                   </button>
                   <button
                     type="button"
-                    className="btn btn-primary btn-sm text-[11px] py-1 px-2.5"
-                    onClick={() => handleExportFile('/api/experiments/export.json', 'faceattend_v2_experiments.json')}
+                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
+                    onClick={() => handleExportFile('/api/experiments/export.json', '', 'json')}
                   >
-                    <Download size={12} /> JSON Lengkap
+                    <Download size={12} /> JSON
                   </button>
                 </div>
               </div>
