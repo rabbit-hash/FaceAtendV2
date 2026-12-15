@@ -244,7 +244,6 @@ export default function DosenAttendance() {
         }
         if (cfg.experimentMode) {
           setExpCount((c) => c + 1);
-          setTrialNo((n) => (Number(n) || 1) + 1);
         }
 
         if (d.recorded && d.recorded.length > 0) {
@@ -337,13 +336,11 @@ export default function DosenAttendance() {
           is_false_trigger: false,
         });
         setExpCount((c) => c + 1);
-        setTrialNo((n) => (Number(n) || 1) + 1);
         setLiveStatus('✓ Non-Trigger Trial selesai: 0 False Trigger tercatat!');
       } catch (err) {
         alert(err?.response?.data?.detail || 'Gagal mencatat non-trigger trial');
       }
     } else {
-      setTrialNo((n) => (Number(n) || 1) + 1);
       setLiveStatus(`⚠ Non-Trigger Trial selesai: ${ftrHitsRef.current} False Trigger tercatat otomatis.`);
     }
   };
@@ -864,13 +861,16 @@ export default function DosenAttendance() {
                     />
                   </div>
                   <div>
-                    <label className="input-label text-[11px]">Trial #</label>
+                    <label className="input-label text-[11px]">Trial # (Manual)</label>
                     <input
                       type="number"
                       min={1}
                       className="input text-xs py-1.5 bg-[var(--bg)]"
                       value={trialNo}
-                      onChange={(e) => setTrialNo(Number(e.target.value) || 1)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setTrialNo(raw === '' ? '' : Math.max(1, Number(raw) || 1));
+                      }}
                     />
                   </div>
                   <div>
