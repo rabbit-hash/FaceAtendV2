@@ -90,7 +90,8 @@ export default function DosenAttendance() {
   const [cueTimerActive, setCueTimerActive] = useState(false);
   const [ftrMonitorActive, setFtrMonitorActive] = useState(false);
   const [ftrHits, setFtrHits] = useState(0);
-  const [exportOnlyCurrentTrial, setExportOnlyCurrentTrial] = useState(true);
+  const [recordedConditions, setRecordedConditions] = useState([]);
+  const [autoSavedJsonInfo, setAutoSavedJsonInfo] = useState(null);
 
   // Keep refs synced with state for RAF callbacks
   const configRef = useRef({});
@@ -346,18 +347,27 @@ export default function DosenAttendance() {
     }
   };
 
-  // ── Export Workplan CSV/JSON files ────────────────────────
-  const handleExportFile = async (endpoint, baseName, ext = 'csv') => {
-    const activeTrial = Number(trialNo) || 1;
-    const params = {};
-    let filename = baseName ? `${baseName}.${ext}` : `faceattend_v2_experiments.${ext}`;
-    if (exportOnlyCurrentTrial) {
-      params.trial_no = activeTrial;
-      params.group_id = groupId;
-      filename = baseName
-        ? `trials${activeTrial}_${groupId}_${baseName}.${ext}`
-        : `trials${activeTrial}_${groupId}.${ext}`;
+  // ── Load recorded conditions summary for post-session export ─
+  const fetchRecordedConditions = useCallback(async () => {
+    try {
+      const res = await api.get('/api/experiments/conditions');
+      setRecordedConditions(res.data?.conditions || []);
+      if (typeof res.data?.total_logs === 'number') {
+        setExpCount(res.data.total_logs);
+      }
+    } catch {
+      // Ignore if endpoint unavailable
     }
+  }, []);
+
+  useEffect(() => {
+    if (experimentMode && !activeSessionId) {
+      fetchRecordedConditions();
+    }
+  }, [experimentMode, activeSessionId, fetchRecordedConditions]);
+
+  // ── Export Workplan CSV/JSON files ────────────────────────
+  const handleExportFile = async (endpoint, filename, params = {}) => {
     try {
       const res = await api.get(endpoint, { params, responseType: 'blob' });
       const url = window.URL.createObjectURL(new Blob([res.data]));
@@ -368,10 +378,55 @@ export default function DosenAttendance() {
       link.click();
       link.remove();
       window.URL.revokeObjectURL(url);
-      setLiveStatus(`✓ CSV diekspor: ${filename} (tersimpan di Downloads & folder exports/)`);
+      setLiveStatus(`✓ File diekspor: ${filename}`);
     } catch (err) {
       alert(`Gagal mengunduh ${filename}`);
     }
+  };
+
+  const handleExportCondition = (cond) => {
+    const params = {};
+    if (cond.group_id) params.group_id = cond.group_id;
+    if (cond.lighting_condition) params.lighting_condition = cond.lighting_condition;
+
+    let endpoint = '/api/experiments/export.csv';
+    const parts = [];
+    if (cond.experiment_type === 'E1_trigger') {
+      endpoint = '/api/experiments/export/e1_triggers.csv';
+      parts.push('e1');
+      if (cond.group_id) parts.push(cond.group_id);
+      if (cond.trigger_type) {
+        params.trigger_type = cond.trigger_type;
+        parts.push(cond.trigger_type);
+      }
+      if (cond.lighting_condition) parts.push(cond.lighting_condition);
+    } else if (cond.experiment_type === 'E2_recognition') {
+      endpoint = '/api/experiments/export/e2_recognition.csv';
+      parts.push('e2');
+      if (cond.group_id) parts.push(cond.group_id);
+      if (cond.lighting_condition) parts.push(cond.lighting_condition);
+      if (cond.zero_dce_enabled !== null && cond.zero_dce_enabled !== undefined) {
+        params.zero_dce_enabled = cond.zero_dce_enabled;
+        parts.push(cond.zero_dce_enabled ? 'dce_on' : 'dce_off');
+      }
+    } else if (cond.experiment_type === 'E3_antispoof') {
+      endpoint = '/api/experiments/export/e3_antispoofing.csv';
+      parts.push('e3');
+      if (cond.group_id) parts.push(cond.group_id);
+      if (cond.attack_type) {
+        params.attack_type = cond.attack_type;
+        parts.push(cond.attack_type);
+      }
+      if (cond.lighting_condition) parts.push(cond.lighting_condition);
+    } else if (cond.experiment_type === 'lux_log') {
+      endpoint = '/api/experiments/export/lux_log.csv';
+      parts.push('lux');
+      if (cond.group_id) parts.push(cond.group_id);
+      if (cond.lighting_condition) parts.push(cond.lighting_condition);
+    }
+
+    const filename = `${parts.join('_') || 'experiment'}.csv`;
+    handleExportFile(endpoint, filename, params);
   };
 
   // ── Gesture / Expression Detection Loop ───────────────────
@@ -607,6 +662,19 @@ export default function DosenAttendance() {
       stopCamera();
       setActiveSessionId(null);
       await refreshData();
+      // Auto-save master JSON backup & refresh recorded conditions for manual CSV export
+      try {
+        const saved = await api.post('/api/experiments/autosave-json');
+        if (saved.data?.total > 0) {
+          setAutoSavedJsonInfo({
+            filename: saved.data.filename,
+            total: saved.data.total,
+          });
+        }
+        await fetchRecordedConditions();
+      } catch {
+        // Non-blocking if autosave fails
+      }
     } catch (err) {
       alert(err?.response?.data?.detail || 'Gagal menutup sesi');
     }
@@ -974,75 +1042,130 @@ export default function DosenAttendance() {
                   </div>
                 </div>
 
-                {/* Row 3: Separate Workplan CSV / JSON Exports */}
-                <div className="pt-2 border-t border-[var(--border)] flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-bold text-[var(--text-3)] uppercase tracking-wider mr-1">
-                    Export Log:
-                  </span>
-                  <button
-                    type="button"
-                    className={clsx(
-                      'btn btn-sm text-[11px] py-1 px-2.5 border',
-                      exportOnlyCurrentTrial
-                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400 font-bold'
-                        : 'btn-ghost border-[var(--border)] text-[var(--text-2)]'
+                {/* Row 3: During active test hide exports; after Akhiri Sesi show Auto-JSON + Per-Condition Manual CSV Export */}
+                {activeSessionId ? (
+                  <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2 text-[11px] text-[var(--text-3)]">
+                    <span>
+                      ✓ Setiap capture otomatis tersimpan ke database. Klik <b className="text-[var(--text-2)]">Akhiri Sesi</b> setelah selesai uji untuk auto-backup <b className="text-emerald-400">JSON</b> &amp; memunculkan tombol <b className="text-[var(--text-2)]">Export CSV</b> per kondisi.
+                    </span>
+                  </div>
+                ) : (
+                  <div className="pt-3 border-t border-[var(--border)] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
+                        Hasil Tes &amp; Export Manual ({expCount} log tersimpan)
+                      </span>
+                      {autoSavedJsonInfo && (
+                        <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-semibold">
+                          ✓ Auto-saved JSON: exports/{autoSavedJsonInfo.filename} ({autoSavedJsonInfo.total} log)
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Per-Condition Export List */}
+                    {recordedConditions.length > 0 ? (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] text-[var(--text-3)] font-semibold">
+                          Export CSV per Kondisi yang Sudah Diuji:
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {recordedConditions.map((c, idx) => {
+                            const expShort =
+                              c.experiment_type === 'E1_trigger'
+                                ? 'E1'
+                                : c.experiment_type === 'E2_recognition'
+                                ? 'E2'
+                                : c.experiment_type === 'E3_antispoof'
+                                ? 'E3'
+                                : 'LUX';
+                            const details = [
+                              c.group_id,
+                              c.trigger_type,
+                              c.attack_type,
+                              c.lighting_condition,
+                              c.zero_dce_enabled === true
+                                ? 'Zero-DCE ON'
+                                : c.zero_dce_enabled === false
+                                ? 'Zero-DCE OFF'
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' • ');
+                            return (
+                              <div
+                                key={`${c.experiment_type}-${idx}`}
+                                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--bg)] border border-[var(--border)]"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-[var(--text-1)] truncate">
+                                    <span className="text-emerald-400 mr-1">{expShort}</span>
+                                    {details || 'Umum'}
+                                  </div>
+                                  <div className="text-[10px] text-[var(--text-3)]">
+                                    {c.count} baris tercatat
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2 shrink-0"
+                                  onClick={() => handleExportCondition(c)}
+                                >
+                                  <Download size={12} /> CSV
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-xs text-[var(--text-3)]">
+                        Belum ada data eksperimen tercatat. Buka sesi dan jalankan pengujian terlebih dahulu.
+                      </div>
                     )}
-                    onClick={() => setExportOnlyCurrentTrial((v) => !v)}
-                    title="Klik untuk ganti antara export khusus Trial saat ini atau Semua Log"
-                  >
-                    {exportOnlyCurrentTrial
-                      ? `Mode: trials${Number(trialNo) || 1} (${groupId})`
-                      : 'Mode: Semua Log'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm text-[11px] py-1 px-2.5"
-                    onClick={() => handleExportFile('/api/experiments/export.csv', '', 'csv')}
-                  >
-                    <Download size={12} />{' '}
-                    {exportOnlyCurrentTrial
-                      ? `trials${Number(trialNo) || 1}_${groupId}.csv`
-                      : 'semua_log.csv'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
-                    onClick={() => handleExportFile('/api/experiments/export/e1_triggers.csv', 'e1_triggers', 'csv')}
-                  >
-                    <Download size={12} />{' '}
-                    {exportOnlyCurrentTrial ? `trials${Number(trialNo) || 1}_e1.csv` : 'e1_triggers.csv'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
-                    onClick={() => handleExportFile('/api/experiments/export/e2_recognition.csv', 'e2_recognition', 'csv')}
-                  >
-                    <Download size={12} />{' '}
-                    {exportOnlyCurrentTrial ? `trials${Number(trialNo) || 1}_e2.csv` : 'e2_recognition.csv'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
-                    onClick={() => handleExportFile('/api/experiments/export/e3_antispoofing.csv', 'e3_antispoofing', 'csv')}
-                  >
-                    <Download size={12} />{' '}
-                    {exportOnlyCurrentTrial ? `trials${Number(trialNo) || 1}_e3.csv` : 'e3_antispoofing.csv'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
-                    onClick={() => handleExportFile('/api/experiments/export/lux_log.csv', 'lux_log', 'csv')}
-                  >
-                    <Download size={12} /> lux_log.csv
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
-                    onClick={() => handleExportFile('/api/experiments/export.json', '', 'json')}
-                  >
-                    <Download size={12} /> JSON
-                  </button>
-                </div>
+
+                    {/* Combined Workplan Exports (for Fase 3 Statistical Analysis) */}
+                    <div className="pt-2 border-t border-[var(--border)]/60 flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold text-[var(--text-3)] uppercase tracking-wider mr-1">
+                        Export Gabungan:
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
+                        onClick={() => handleExportFile('/api/experiments/export/e1_triggers.csv', 'e1_triggers.csv')}
+                      >
+                        <Download size={12} /> e1_triggers.csv
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
+                        onClick={() => handleExportFile('/api/experiments/export/e2_recognition.csv', 'e2_recognition.csv')}
+                      >
+                        <Download size={12} /> e2_recognition.csv
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
+                        onClick={() => handleExportFile('/api/experiments/export/e3_antispoofing.csv', 'e3_antispoofing.csv')}
+                      >
+                        <Download size={12} /> e3_antispoofing.csv
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm border-[var(--border)] text-[11px] py-1 px-2.5"
+                        onClick={() => handleExportFile('/api/experiments/export/lux_log.csv', 'lux_log.csv')}
+                      >
+                        <Download size={12} /> lux_log.csv
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm text-[11px] py-1 px-2.5"
+                        onClick={() => handleExportFile('/api/experiments/export.json', 'faceattend_v2_experiments.json')}
+                      >
+                        <Download size={12} /> JSON Master
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </GlassCard>

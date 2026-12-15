@@ -21,6 +21,7 @@ import csv
 import io
 import json
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 from statistics import mean, stdev
 from typing import List, Optional
@@ -183,24 +184,58 @@ def _csv_response(rows: List[ExperimentLog], fields: List[str], filename: str) -
     )
 
 
-def _apply_export_filters(q, trial_no: Optional[int], group_id: Optional[str]):
+def _apply_export_filters(
+    q,
+    trial_no: Optional[int] = None,
+    group_id: Optional[str] = None,
+    trigger_type: Optional[str] = None,
+    lighting_condition: Optional[str] = None,
+    attack_type: Optional[str] = None,
+    zero_dce_enabled: Optional[bool] = None,
+):
     if trial_no is not None:
         q = q.filter(ExperimentLog.trial_no == trial_no)
     if group_id:
         q = q.filter(ExperimentLog.group_id == group_id)
+    if trigger_type:
+        q = q.filter(ExperimentLog.trigger_type == trigger_type)
+    if lighting_condition:
+        q = q.filter(ExperimentLog.lighting_condition == lighting_condition)
+    if attack_type:
+        q = q.filter(ExperimentLog.attack_type == attack_type)
+    if zero_dce_enabled is not None:
+        q = q.filter(ExperimentLog.zero_dce_enabled == zero_dce_enabled)
     return q
 
 
-def _build_export_filename(base: str, ext: str, trial_no: Optional[int], group_id: Optional[str]) -> str:
-    prefix_parts = []
-    if trial_no is not None:
-        prefix_parts.append(f"trials{trial_no}")
+def _build_export_filename(
+    base: str,
+    ext: str,
+    trial_no: Optional[int] = None,
+    group_id: Optional[str] = None,
+    trigger_type: Optional[str] = None,
+    lighting_condition: Optional[str] = None,
+    attack_type: Optional[str] = None,
+    zero_dce_enabled: Optional[bool] = None,
+) -> str:
+    parts = []
+    if base:
+        parts.append(base)
     if group_id:
-        prefix_parts.append(group_id)
-    if prefix_parts:
-        prefix = "_".join(prefix_parts)
-        return f"{prefix}_{base}.{ext}" if base else f"{prefix}.{ext}"
-    return f"{base}.{ext}" if base else f"faceattend_v2_experiments.{ext}"
+        parts.append(group_id)
+    if trial_no is not None:
+        parts.append(f"trials{trial_no}")
+    if trigger_type:
+        parts.append(trigger_type)
+    if attack_type:
+        parts.append(attack_type)
+    if lighting_condition:
+        parts.append(lighting_condition)
+    if zero_dce_enabled is not None:
+        parts.append("dce_on" if zero_dce_enabled else "dce_off")
+    if parts:
+        return f"{'_'.join(parts)}.{ext}"
+    return f"faceattend_v2_experiments.{ext}"
 
 
 @router.post("/log")
@@ -392,17 +427,97 @@ def experiment_summary(
     }
 
 
+@router.get("/conditions")
+def list_experiment_conditions(
+    db: Session = Depends(get_db),
+    current_user=Depends(require_dosen),
+):
+    """Return grouped summary of each recorded condition for post-session manual CSV export."""
+    rows = db.query(ExperimentLog).order_by(ExperimentLog.id.asc()).all()
+    buckets = {}
+
+    for r in rows:
+        exp = r.experiment_type or "unknown"
+        grp = r.group_id or ""
+        light = r.lighting_condition or ""
+        if exp == "E1_trigger":
+            key = (exp, grp, r.trigger_type or "", light, None, None)
+        elif exp == "E2_recognition":
+            key = (exp, grp, None, light, bool(r.zero_dce_enabled), None)
+        elif exp == "E3_antispoof":
+            key = (exp, grp, None, light, None, r.attack_type or "")
+        elif exp == "lux_log":
+            key = (exp, grp, None, light, None, None)
+        else:
+            key = (exp, grp, r.trigger_type or "", light, None, None)
+
+        if key not in buckets:
+            buckets[key] = {
+                "experiment_type": exp,
+                "group_id": grp or None,
+                "trigger_type": key[2] or None,
+                "lighting_condition": light or None,
+                "zero_dce_enabled": key[4],
+                "attack_type": key[5] or None,
+                "count": 0,
+            }
+        buckets[key]["count"] += 1
+
+    return {
+        "total_logs": len(rows),
+        "conditions": list(buckets.values()),
+    }
+
+
+@router.post("/autosave-json")
+def autosave_master_json(
+    db: Session = Depends(get_db),
+    current_user=Depends(require_dosen),
+):
+    """Automatically persist the complete master JSON backup to workspace/exports/ when a session ends."""
+    rows = db.query(ExperimentLog).order_by(ExperimentLog.id.asc()).all()
+    payload = {
+        "saved_at": datetime.now().isoformat(),
+        "total": len(rows),
+        "logs": [_serialize_row(r, _ALL_FIELDS) for r in rows],
+    }
+    _EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    master_path = _EXPORTS_DIR / "faceattend_v2_experiments.json"
+    master_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return {
+        "saved": True,
+        "total": len(rows),
+        "filename": master_path.name,
+        "path": str(master_path),
+    }
+
+
 @router.get("/export/e1_triggers.csv")
 def export_e1_csv(
     trial_no: Optional[int] = Query(default=None),
     group_id: Optional[str] = Query(default=None),
+    trigger_type: Optional[str] = Query(default=None),
+    lighting_condition: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     current_user=Depends(require_dosen),
 ):
     q = db.query(ExperimentLog).filter(ExperimentLog.experiment_type == "E1_trigger")
-    q = _apply_export_filters(q, trial_no, group_id)
+    q = _apply_export_filters(
+        q,
+        trial_no=trial_no,
+        group_id=group_id,
+        trigger_type=trigger_type,
+        lighting_condition=lighting_condition,
+    )
     rows = q.order_by(ExperimentLog.id.asc()).all()
-    fname = _build_export_filename("e1_triggers", "csv", trial_no, group_id)
+    fname = _build_export_filename(
+        "e1_triggers",
+        "csv",
+        trial_no=trial_no,
+        group_id=group_id,
+        trigger_type=trigger_type,
+        lighting_condition=lighting_condition,
+    )
     return _csv_response(rows, _E1_FIELDS, fname)
 
 
@@ -410,13 +525,28 @@ def export_e1_csv(
 def export_e2_csv(
     trial_no: Optional[int] = Query(default=None),
     group_id: Optional[str] = Query(default=None),
+    lighting_condition: Optional[str] = Query(default=None),
+    zero_dce_enabled: Optional[bool] = Query(default=None),
     db: Session = Depends(get_db),
     current_user=Depends(require_dosen),
 ):
     q = db.query(ExperimentLog).filter(ExperimentLog.experiment_type == "E2_recognition")
-    q = _apply_export_filters(q, trial_no, group_id)
+    q = _apply_export_filters(
+        q,
+        trial_no=trial_no,
+        group_id=group_id,
+        lighting_condition=lighting_condition,
+        zero_dce_enabled=zero_dce_enabled,
+    )
     rows = q.order_by(ExperimentLog.id.asc()).all()
-    fname = _build_export_filename("e2_recognition", "csv", trial_no, group_id)
+    fname = _build_export_filename(
+        "e2_recognition",
+        "csv",
+        trial_no=trial_no,
+        group_id=group_id,
+        lighting_condition=lighting_condition,
+        zero_dce_enabled=zero_dce_enabled,
+    )
     return _csv_response(rows, _E2_FIELDS, fname)
 
 
@@ -424,13 +554,28 @@ def export_e2_csv(
 def export_e3_csv(
     trial_no: Optional[int] = Query(default=None),
     group_id: Optional[str] = Query(default=None),
+    lighting_condition: Optional[str] = Query(default=None),
+    attack_type: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     current_user=Depends(require_dosen),
 ):
     q = db.query(ExperimentLog).filter(ExperimentLog.experiment_type == "E3_antispoof")
-    q = _apply_export_filters(q, trial_no, group_id)
+    q = _apply_export_filters(
+        q,
+        trial_no=trial_no,
+        group_id=group_id,
+        lighting_condition=lighting_condition,
+        attack_type=attack_type,
+    )
     rows = q.order_by(ExperimentLog.id.asc()).all()
-    fname = _build_export_filename("e3_antispoofing", "csv", trial_no, group_id)
+    fname = _build_export_filename(
+        "e3_antispoofing",
+        "csv",
+        trial_no=trial_no,
+        group_id=group_id,
+        lighting_condition=lighting_condition,
+        attack_type=attack_type,
+    )
     return _csv_response(rows, _E3_FIELDS, fname)
 
 
@@ -438,6 +583,7 @@ def export_e3_csv(
 def export_lux_csv(
     trial_no: Optional[int] = Query(default=None),
     group_id: Optional[str] = Query(default=None),
+    lighting_condition: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     current_user=Depends(require_dosen),
 ):
@@ -445,12 +591,14 @@ def export_lux_csv(
     q = db.query(ExperimentLog).filter(ExperimentLog.experiment_type == "lux_log")
     if group_id:
         q = q.filter(ExperimentLog.group_id == group_id)
+    if lighting_condition:
+        q = q.filter(ExperimentLog.lighting_condition == lighting_condition)
     rows = q.order_by(ExperimentLog.id.asc()).all()
     if not rows:
         q2 = db.query(ExperimentLog).filter(ExperimentLog.lux_value.isnot(None))
-        q2 = _apply_export_filters(q2, trial_no, group_id)
+        q2 = _apply_export_filters(q2, trial_no=trial_no, group_id=group_id, lighting_condition=lighting_condition)
         rows = q2.order_by(ExperimentLog.id.asc()).all()
-    fname = _build_export_filename("lux_log", "csv", trial_no, group_id)
+    fname = _build_export_filename("lux_log", "csv", trial_no=trial_no, group_id=group_id, lighting_condition=lighting_condition)
     return _csv_response(rows, _LUX_FIELDS, fname)
 
 
